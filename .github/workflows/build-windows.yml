@@ -59,9 +59,11 @@ jobs:
             if (-not $f) { throw "missing $name in v2ray-core download" }
             Copy-Item $f.FullName -Destination $v2dir
           }
-          $t2s = Get-ChildItem -Recurse -File tun2socks | Where-Object { $_.Name -eq 'tun2socks.exe' } | Select-Object -First 1
-          if (-not $t2s) { throw 'missing tun2socks.exe in tun2socks download' }
-          Copy-Item $t2s.FullName -Destination $v2dir
+          # tun2socks v2.7.0 ships the exe as tun2socks-windows-amd64.exe;
+          # the app expects tun2socks.exe, so rename on copy.
+          $t2s = Get-ChildItem -Recurse -File tun2socks | Where-Object { $_.Name -eq 'tun2socks-windows-amd64.exe' } | Select-Object -First 1
+          if (-not $t2s) { throw 'missing tun2socks-windows-amd64.exe in tun2socks download' }
+          Copy-Item $t2s.FullName -Destination (Join-Path $v2dir 'tun2socks.exe')
           $wt = Get-ChildItem -Recurse -File wintun | Where-Object { $_.Name -eq 'wintun.dll' -and $_.FullName -match 'amd64' } | Select-Object -First 1
           if (-not $wt) { throw 'missing amd64 wintun.dll in wintun download' }
           Copy-Item $wt.FullName -Destination $v2dir
