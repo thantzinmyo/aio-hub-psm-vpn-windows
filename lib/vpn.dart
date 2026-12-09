@@ -49,7 +49,7 @@ class VpnCore {
   /// Called when the core exits while it should be running.
   void Function()? onUnexpectedExit;
 
-  /// Last known traffic counters (bytes) from v2ctl.
+  /// Last known traffic counters (bytes) from `v2ray api`.
   int lastUplink = 0;
   int lastDownlink = 0;
 
@@ -59,8 +59,8 @@ class VpnCore {
 
   // -- resource locations -------------------------------------------
 
-  /// Directory holding v2ray.exe / v2ctl.exe / geoip.dat /
-  /// geosite.dat. In the installed/portable build CI copies the
+  /// Directory holding v2ray.exe / geoip.dat / geosite.dat.
+  /// In the installed/portable build CI copies the
   /// official core zip into `<exeDir>/v2ray/`.
   Future<Directory?> v2rayDir() async {
     final exe = Platform.resolvedExecutable;
@@ -238,19 +238,22 @@ class VpnCore {
 
   bool get isRunning => state == CoreState.running && _process != null;
 
-  // -- stats via v2ctl ------------------------------------------------
+  // -- stats via `v2ray api` ----------------------------------------
+  // v2ray-core v5 removed the standalone v2ctl binary (PR #488);
+  // the `api` subcommand is built into v2ray.exe itself, with the
+  // same arguments and text-format output as the old v2ctl.
 
   /// Query uplink/downlink bytes for the proxy outbound.
   /// Returns null when the query fails (best-effort — the UI shows
-  /// time connected instead). v2ctl ships in the official core zip.
+  /// time connected instead).
   Future<(int, int)?> queryStats() async {
     final dir = await v2rayDir();
     if (dir == null) return null;
-    final v2ctl = File('${dir.path}\\v2ctl.exe');
-    if (!await v2ctl.exists()) return null;
+    final v2ray = File('${dir.path}\\v2ray.exe');
+    if (!await v2ray.exists()) return null;
     try {
       final res = await Process.run(
-        v2ctl.path,
+        v2ray.path,
         [
           'api',
           '--server=127.0.0.1:$kApiPort',

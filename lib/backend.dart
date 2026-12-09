@@ -735,8 +735,8 @@ class LinkParser {
 // Same structure as Android: SOCKS 10808 + HTTP 10809 inbounds,
 // proxy/direct/block outbounds, geoip:private + geosite:private
 // routed direct, everything else through the proxy, mux except
-// xtls-rprx-vision. Plus a stats + API inbound so v2ctl can query
-// traffic stats for the data-usage display.
+// xtls-rprx-vision. Plus a stats + API inbound so `v2ray api` can
+// query traffic stats for the data-usage display.
 // ------------------------------------------------------------------
 
 class V2RayConfig {
@@ -805,7 +805,7 @@ class V2RayConfig {
           'tag': 'http-in',
         },
         {
-          // v2ray API (gRPC) for v2ctl stats queries.
+          // v2ray API (gRPC) for `v2ray api` stats queries.
           'port': kApiPort,
           'listen': '127.0.0.1',
           'protocol': 'dokodemo-door',

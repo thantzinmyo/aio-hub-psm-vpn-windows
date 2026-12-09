@@ -54,7 +54,7 @@ jobs:
           $release = 'build/windows/x64/runner/Release'
           $v2dir = Join-Path $release 'v2ray'
           New-Item -ItemType Directory -Force -Path $v2dir | Out-Null
-          foreach ($name in 'v2ray.exe','v2ctl.exe','geoip.dat','geosite.dat') {
+          foreach ($name in 'v2ray.exe','geoip.dat','geosite.dat') {
             $f = Get-ChildItem -Recurse -File v2ray-core | Where-Object { $_.Name -eq $name } | Select-Object -First 1
             if (-not $f) { throw "missing $name in v2ray-core download" }
             Copy-Item $f.FullName -Destination $v2dir
