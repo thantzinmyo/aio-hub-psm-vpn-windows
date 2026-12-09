@@ -1,0 +1,103 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: 'stable'
+
+      - name: pub get
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Build Windows (release)
+        run: flutter build windows --release
+
+      - name: Download V2Ray core v5.53.0
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://github.com/v2fly/v2ray-core/releases/download/v5.53.0/v2ray-windows-64.zip' -OutFile v2ray.zip
+          Expand-Archive v2ray.zip -DestinationPath v2ray-core
+
+      - name: Download wintun 0.14.1
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile wintun.zip
+          Expand-Archive wintun.zip -DestinationPath wintun
+
+      - name: Download tun2socks v2.7.0
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://github.com/xjasonlyu/tun2socks/releases/download/v2.7.0/tun2socks-windows-amd64.zip' -OutFile tun2socks.zip
+          Expand-Archive tun2socks.zip -DestinationPath tun2socks
+
+      - name: Stage v2ray + tun files next to the exe
+        shell: pwsh
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          $v2dir = Join-Path $release 'v2ray'
+          New-Item -ItemType Directory -Force -Path $v2dir | Out-Null
+          foreach ($name in 'v2ray.exe','v2ctl.exe','geoip.dat','geosite.dat') {
+            $f = Get-ChildItem -Recurse -File v2ray-core | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+            if (-not $f) { throw "missing $name in v2ray-core download" }
+            Copy-Item $f.FullName -Destination $v2dir
+          }
+          $t2s = Get-ChildItem -Recurse -File tun2socks | Where-Object { $_.Name -eq 'tun2socks.exe' } | Select-Object -First 1
+          if (-not $t2s) { throw 'missing tun2socks.exe in tun2socks download' }
+          Copy-Item $t2s.FullName -Destination $v2dir
+          $wt = Get-ChildItem -Recurse -File wintun | Where-Object { $_.Name -eq 'wintun.dll' -and $_.FullName -match 'amd64' } | Select-Object -First 1
+          if (-not $wt) { throw 'missing amd64 wintun.dll in wintun download' }
+          Copy-Item $wt.FullName -Destination $v2dir
+          Get-ChildItem $v2dir | ForEach-Object { Write-Host "$($_.Name) $($_.Length) bytes" }
+          if (-not (Test-Path "$release/aio_hub_psm_vpn.exe")) { throw 'missing aio_hub_psm_vpn.exe' }
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { $iscc = 'iscc' }
+          & $iscc inno-setup/aio-hub-psm-vpn.iss
+
+      - name: Zip portable build
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath 'aio-hub-psm-vpn-windows-1.0.0-portable.zip'
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: aio-hub-psm-vpn-windows-1.0.0-installer
+          path: installer-output/aio-hub-psm-vpn-windows-1.0.0-setup.exe
+          if-no-files-found: error
+
+      - name: Upload portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: aio-hub-psm-vpn-windows-1.0.0-portable
+          path: aio-hub-psm-vpn-windows-1.0.0-portable.zip
+          if-no-files-found: error
+
+      - name: Upload unpacked Release folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: aio-hub-psm-vpn-windows-1.0.0-release-folder
+          path: build/windows/x64/runner/Release
+          if-no-files-found: error

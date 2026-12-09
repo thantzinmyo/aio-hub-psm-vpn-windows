@@ -1,0 +1,461 @@
+// Windows system integration: settings store, device ID, system
+// proxy (WinINet, no admin), admin check.
+//
+// System proxy is changed through PowerShell (registry + WinINet
+// InternetSetOption refresh) — no native FFI needed, and it works
+// without elevation. The previous proxy settings are saved before
+// the first enable and restored on disconnect, so the user's own
+// proxy (if any) is never lost.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+// ------------------------------------------------------------------
+// PowerShell runner (encoded command — no temp script files)
+// ------------------------------------------------------------------
+
+class PsResult {
+  final int exitCode;
+  final String stdout;
+  final String stderr;
+  const PsResult(this.exitCode, this.stdout, this.stderr);
+  bool get ok => exitCode == 0;
+}
+
+Future<PsResult> runPowerShell(String script,
+    {Duration timeout = const Duration(seconds: 30)}) async {
+  // PowerShell -EncodedCommand expects UTF-16LE base64.
+  // Convert the script text to UTF-16LE code units.
+  final units = <int>[];
+  final text = script;
+  for (var i = 0; i < text.length; i++) {
+    final c = text.codeUnitAt(i);
+    units.add(c & 0xff);
+    units.add((c >> 8) & 0xff);
+  }
+  final b64 = base64Encode(units);
+  try {
+    final res = await Process.run(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-EncodedCommand',
+        b64,
+      ],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    ).timeout(timeout);
+    return PsResult(res.exitCode, (res.stdout as String?) ?? '',
+        (res.stderr as String?) ?? '');
+  } catch (e) {
+    return PsResult(-1, '', e.toString());
+  }
+}
+
+const String _kWinInetRefresh = '''
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinINet {
+  [DllImport("wininet.dll", SetLastError=true)]
+  public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+}
+"@;
+[WinINet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null;
+[WinINet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null;
+''';
+
+Future<bool> isAdmin() async {
+  final r = await runPowerShell(
+      r'([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)');
+  return r.stdout.trim().toLowerCase() == 'true';
+}
+
+// ------------------------------------------------------------------
+// Settings store (JSON in the app support directory)
+// ------------------------------------------------------------------
+
+class CustomServerEntry {
+  final String id;
+  final String name;
+  final String link;
+  final String source; // 'manual' | 'sub'
+  final String? subId;
+  const CustomServerEntry({
+    required this.id,
+    required this.name,
+    required this.link,
+    required this.source,
+    this.subId,
+  });
+
+  factory CustomServerEntry.fromJson(Map<String, dynamic> j) =>
+      CustomServerEntry(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        link: (j['link'] ?? '').toString(),
+        source: (j['source'] ?? 'manual').toString(),
+        subId: j['subId'] as String?,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'link': link,
+        'source': source,
+        if (subId != null) 'subId': subId,
+      };
+}
+
+class SubscriptionEntry {
+  final String id;
+  final String name;
+  final String url;
+  final int lastRefresh;
+  const SubscriptionEntry({
+    required this.id,
+    required this.name,
+    required this.url,
+    required this.lastRefresh,
+  });
+
+  factory SubscriptionEntry.fromJson(Map<String, dynamic> j) =>
+      SubscriptionEntry(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        url: (j['url'] ?? '').toString(),
+        lastRefresh: (j['lastRefresh'] as num?)?.toInt() ?? 0,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'url': url,
+        'lastRefresh': lastRefresh,
+      };
+}
+
+class AppStore {
+  Map<String, dynamic> _data = {};
+  bool _loaded = false;
+  String? _filePath;
+
+  Future<void> load() async {
+    if (_loaded) return;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      _filePath = '${dir.path}\\aiohub_settings.json';
+      final f = File(_filePath!);
+      if (await f.exists()) {
+        final text = await f.readAsString();
+        final decoded = jsonDecode(text);
+        if (decoded is Map<String, dynamic>) _data = decoded;
+      }
+    } catch (_) {
+      _data = {};
+    }
+    _loaded = true;
+  }
+
+  Future<void> _save() async {
+    if (_filePath == null) return;
+    try {
+      await File(_filePath!).writeAsString(jsonEncode(_data));
+    } catch (_) {}
+  }
+
+  T _get<T>(String key, T fallback) {
+    final v = _data[key];
+    return v is T ? v : fallback;
+  }
+
+  Future<void> _set(String key, dynamic value) async {
+    _data[key] = value;
+    await _save();
+  }
+
+  // -- simple prefs --
+  String get language => _get<String>('language', 'my');
+  Future<void> setLanguage(String v) => _set('language', v);
+
+  String get theme => _get<String>('theme', 'dark'); // dark | light | system
+  Future<void> setTheme(String v) => _set('theme', v);
+
+  String get themeColor => _get<String>('themeColor', 'gold');
+  Future<void> setThemeColor(String v) => _set('themeColor', v);
+
+  bool get autoConnect => _get<bool>('autoConnect', false);
+  Future<void> setAutoConnect(bool v) => _set('autoConnect', v);
+
+  bool get killSwitch => _get<bool>('killSwitch', false);
+  Future<void> setKillSwitch(bool v) => _set('killSwitch', v);
+
+  String get customDns => _get<String>('customDns', '');
+  Future<void> setCustomDns(String v) => _set('customDns', v);
+
+  /// Split-tunnel bypass domains/IPs (go direct, not through VPN).
+  List<String> get bypassDomains {
+    final v = _data['bypassDomains'];
+    if (v is List) return v.map((e) => e.toString()).toList();
+    return [];
+  }
+
+  Future<void> setBypassDomains(List<String> v) =>
+      _set('bypassDomains', v);
+
+  String get selectedServerName => _get<String>('selectedServerName', '');
+  Future<void> setSelectedServerName(String v) =>
+      _set('selectedServerName', v);
+
+  String get mode => _get<String>('mode', 'proxy'); // proxy | tun
+  Future<void> setMode(String v) => _set('mode', v);
+
+  bool get minimizeToTray => _get<bool>('minimizeToTray', true);
+  Future<void> setMinimizeToTray(bool v) => _set('minimizeToTray', v);
+
+  int get premiumDaysLeft => _get<int>('premiumDaysLeft', 0);
+  Future<void> setPremiumDaysLeft(int v) => _set('premiumDaysLeft', v);
+
+  String get premiumExpiresAt => _get<String>('premiumExpiresAt', '');
+  Future<void> setPremiumExpiresAt(String v) => _set('premiumExpiresAt', v);
+
+  String get lastRedeemedCode => _get<String>('lastRedeemedCode', '');
+  Future<void> setLastRedeemedCode(String v) => _set('lastRedeemedCode', v);
+
+  // -- data usage --
+  String get dataTodayDate => _get<String>('dataTodayDate', '');
+  int get dataTodayDown => _get<int>('dataTodayDown', 0);
+  int get dataTodayUp => _get<int>('dataTodayUp', 0);
+  int get dataTotalDown => _get<int>('dataTotalDown', 0);
+  int get dataTotalUp => _get<int>('dataTotalUp', 0);
+
+  Future<void> setDataUsage({
+    required String date,
+    required int todayDown,
+    required int todayUp,
+    required int totalDown,
+    required int totalUp,
+  }) async {
+    _data['dataTodayDate'] = date;
+    _data['dataTodayDown'] = todayDown;
+    _data['dataTodayUp'] = todayUp;
+    _data['dataTotalDown'] = totalDown;
+    _data['dataTotalUp'] = totalUp;
+    await _save();
+  }
+
+  // -- free usage --
+  String get freeDate => _get<String>('freeDate', '');
+  int get freeUsedSeconds => _get<int>('freeUsedSeconds', 0);
+  int get freeReportedSeconds => _get<int>('freeReportedSeconds', 0);
+
+  Future<void> setFreeUsage(
+      {required String date,
+      required int usedSeconds,
+      required int reportedSeconds}) async {
+    _data['freeDate'] = date;
+    _data['freeUsedSeconds'] = usedSeconds;
+    _data['freeReportedSeconds'] = reportedSeconds;
+    await _save();
+  }
+
+  // -- custom servers / subscriptions --
+  List<CustomServerEntry> get customServers {
+    final v = _data['customServers'];
+    if (v is List) {
+      return v
+          .whereType<Map>()
+          .map((e) => CustomServerEntry.fromJson(
+              e.map((k, v) => MapEntry(k.toString(), v))))
+          .toList();
+    }
+    return [];
+  }
+
+  Future<void> setCustomServers(List<CustomServerEntry> list) async {
+    _data['customServers'] = list.map((e) => e.toJson()).toList();
+    await _save();
+  }
+
+  List<SubscriptionEntry> get subscriptions {
+    final v = _data['subscriptions'];
+    if (v is List) {
+      return v
+          .whereType<Map>()
+          .map((e) => SubscriptionEntry.fromJson(
+              e.map((k, v) => MapEntry(k.toString(), v))))
+          .toList();
+    }
+    return [];
+  }
+
+  Future<void> setSubscriptions(List<SubscriptionEntry> list) async {
+    _data['subscriptions'] = list.map((e) => e.toJson()).toList();
+    await _save();
+  }
+
+  List<String> get favorites {
+    final v = _data['favorites'];
+    if (v is List) return v.map((e) => e.toString()).toList();
+    return [];
+  }
+
+  Future<void> setFavorites(List<String> v) => _set('favorites', v);
+
+  // -- device id + saved proxy --
+  String get deviceId => _get<String>('deviceId', '');
+  Future<void> setDeviceId(String v) => _set('deviceId', v);
+
+  /// The user's proxy settings before the app first enabled its own
+  /// proxy (restored on disconnect). Null when never saved.
+  Map<String, dynamic>? get savedProxy {
+    final v = _data['savedProxy'];
+    return v is Map<String, dynamic> ? v : null;
+  }
+
+  Future<void> setSavedProxy(Map<String, dynamic>? v) =>
+      _set('savedProxy', v);
+}
+
+// ------------------------------------------------------------------
+// Device ID — Windows MachineGuid, stable across reinstalls.
+// Backend validation: ^AIO-[A-Z0-9]{16,20}$ — take 20 hex chars.
+// ------------------------------------------------------------------
+
+/// Pure derivation (unit-testable): MachineGuid -> backend device ID.
+/// Backend validation: ^AIO-[A-Z0-9]{16,20}$ — take 20 hex chars.
+String deviceIdFromGuid(String guid) {
+  final hex = guid.replaceAll('-', '').toUpperCase();
+  if (hex.length < 16) return '';
+  return 'AIO-${hex.substring(0, 20)}';
+}
+
+Future<String> getOrCreateDeviceId(AppStore store) async {
+  final existing = store.deviceId;
+  if (RegExp(r'^AIO-[A-Z0-9]{16,20}$').hasMatch(existing)) {
+    return existing;
+  }
+  String? guid;
+  try {
+    final r = await runPowerShell(
+        r"(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid");
+    final text = r.stdout.trim();
+    if (text.isNotEmpty) guid = text;
+  } catch (_) {}
+  String id;
+  if (guid != null && guid.isNotEmpty) {
+    id = deviceIdFromGuid(guid);
+  } else {
+    id = '';
+  }
+  if (id.isEmpty) {
+    // Fallback: stored random ID (same shape as Android's fallback).
+    final rnd = DateTime.now().microsecondsSinceEpoch.toRadixString(16) +
+        (100000 + DateTime.now().millisecond).toString();
+    final hex =
+        rnd.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase().padRight(20, '0');
+    id = 'AIO-${hex.substring(0, 20)}';
+  }
+  await store.setDeviceId(id);
+  return id;
+}
+
+// ------------------------------------------------------------------
+// System proxy (WinINet — the proxy browsers and most apps use).
+// No admin needed. Previous settings are saved once and restored
+// on disconnect.
+// ------------------------------------------------------------------
+
+class ProxySettings {
+  final bool enabled;
+  final String server; // e.g. "127.0.0.1:10809"
+  final String override; // bypass list, e.g. "<local>"
+  final String autoConfigUrl;
+  const ProxySettings({
+    required this.enabled,
+    required this.server,
+    required this.override,
+    required this.autoConfigUrl,
+  });
+}
+
+Future<ProxySettings?> getCurrentProxy() async {
+  const script = r'''
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+$p = Get-ItemProperty -Path $key
+$enable = [int]($p.ProxyEnable)
+$server = [string]($p.ProxyServer)
+$override = [string]($p.ProxyOverride)
+$auto = [string]($p.AutoConfigURL)
+Write-Output "$enable|$server|$override|$auto"
+''';
+  final r = await runPowerShell(script);
+  if (!r.ok) return null;
+  final parts = r.stdout.trim().split('|');
+  if (parts.isEmpty) return null;
+  return ProxySettings(
+    enabled: parts[0] == '1',
+    server: parts.length > 1 ? parts[1] : '',
+    override: parts.length > 2 ? parts[2] : '',
+    autoConfigUrl: parts.length > 3 ? parts[3] : '',
+  );
+}
+
+Future<bool> _applyProxy(
+    {required bool enable,
+    required String server,
+    required String override}) async {
+  final escServer = server.replaceAll("'", "''");
+  final escOverride = override.replaceAll("'", "''");
+  final script = '''
+\$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+Set-ItemProperty -Path \$key -Name ProxyEnable -Value ${(enable ? 1 : 0)} -Type DWord
+Set-ItemProperty -Path \$key -Name ProxyServer -Value '$escServer' -Type String
+Set-ItemProperty -Path \$key -Name ProxyOverride -Value '$escOverride' -Type String
+$_kWinInetRefresh
+Write-Output "ok"
+''';
+  final r = await runPowerShell(script);
+  return r.ok && r.stdout.contains('ok');
+}
+
+/// Enable the app proxy (127.0.0.1:httpPort). Saves the user's
+/// previous proxy settings first (once — never overwrites the
+/// saved copy with our own values).
+Future<bool> enableAppProxy(AppStore store, int httpPort) async {
+  if (store.savedProxy == null) {
+    final current = await getCurrentProxy();
+    if (current != null) {
+      await store.setSavedProxy({
+        'enabled': current.enabled,
+        'server': current.server,
+        'override': current.override,
+      });
+    }
+  }
+  return _applyProxy(
+      enable: true, server: '127.0.0.1:$httpPort', override: '<local>');
+}
+
+/// Restore the user's previous proxy settings (or turn the proxy
+/// off when they had none). Clears the saved copy afterwards.
+Future<bool> restoreUserProxy(AppStore store) async {
+  final saved = store.savedProxy;
+  bool ok;
+  if (saved != null) {
+    ok = await _applyProxy(
+      enable: saved['enabled'] == true,
+      server: (saved['server'] ?? '').toString(),
+      override: (saved['override'] ?? '').toString(),
+    );
+  } else {
+    ok = await _applyProxy(enable: false, server: '', override: '');
+  }
+  await store.setSavedProxy(null);
+  return ok;
+}

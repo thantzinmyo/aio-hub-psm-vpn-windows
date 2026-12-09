@@ -1,0 +1,31 @@
+name: aio_hub_psm_vpn
+description: "AIO HUB PSM VPN for Windows — V2Ray core, system proxy + optional TUN."
+# Prevent accidental publishing to pub.dev.
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Material widgets (Flutter 3.50 moved them here).
+  material_ui: ^1.1.0
+  # System tray (Windows) + window controls (minimize to tray).
+  tray_manager: ^0.4.0
+  window_manager: ^0.5.1
+  # App support directory for settings / logs.
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon.png
