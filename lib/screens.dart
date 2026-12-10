@@ -2,6 +2,7 @@
 // Layout mirrors the Android app (gold + black, bottom nav).
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,11 +10,40 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'backend.dart';
 import 'main.dart';
+import 'network_background.dart';
 import 'strings.dart';
 import 'system.dart';
 import 'theme.dart';
 
 String _t(String key) => S.get(appState.store.language, key);
+
+/// Country flag image (bundled asset — Windows has no flag emoji in
+/// Segoe UI Emoji: regional indicators render as two-letter codes
+/// or blank). Falls back to a globe icon for unknown/empty codes.
+class FlagImage extends StatelessWidget {
+  final String country;
+  final double width;
+  const FlagImage(this.country, {super.key, this.width = 26});
+
+  @override
+  Widget build(BuildContext context) {
+    final cc = country.trim().toLowerCase();
+    if (cc.length != 2) {
+      return Icon(Icons.public, size: width, color: Colors.grey);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: Image.asset(
+        'assets/flags/$cc.png',
+        width: width,
+        height: width * 0.75,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) =>
+            Icon(Icons.public, size: width, color: Colors.grey),
+      ),
+    );
+  }
+}
 
 String formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -31,14 +61,6 @@ String formatDuration(int seconds) {
   if (h > 0) return '${h}h ${m}m';
   if (m > 0) return '${m}m ${s}s';
   return '${s}s';
-}
-
-String flagEmoji(String country) {
-  if (country.length != 2) return '🌐';
-  final upper = country.toUpperCase();
-  final a = upper.codeUnitAt(0) - 0x41 + 0x1F1E6;
-  final b = upper.codeUnitAt(1) - 0x41 + 0x1F1E6;
-  return String.fromCharCodes([a, b]);
 }
 
 String _serverShortName(String fullName) =>
@@ -123,11 +145,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
             ],
           ),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+          body: ScreenBackground(
+            accent: accent.accent,
+            dark: Theme.of(context).brightness == Brightness.dark,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 Text(statusText,
                     textAlign: TextAlign.center,
                     style: TextStyle(
@@ -213,14 +238,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 // Selected server card
                 Card(
                   child: ListTile(
-                    leading: const Icon(Icons.dns),
+                    leading: display == null
+                        ? const Icon(Icons.dns)
+                        : FlagImage(display.country, width: 30),
                     title: Text(display == null
                         ? _t('tap_select_server')
                         : _serverShortName(display.name)),
                     subtitle: display == null
                         ? null
                         : Text(
-                            '${flagEmoji(display.country)} ${display.country} • ${display.protocol.toUpperCase()}${display.free ? ' • ${_t('free')}' : ''}'),
+                            '${display.country} • ${display.protocol.toUpperCase()}${display.free ? ' • ${_t('free')}' : ''}'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: widget.onGoServers,
                   ),
@@ -291,6 +318,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+          ),
         );
       },
     );
@@ -312,6 +340,28 @@ class ServersScreen extends StatefulWidget {
 
 class _ServersScreenState extends State<ServersScreen> {
   String _tab = 'all';
+  String _query = '';
+
+  // Protocol label of a custom key, for search (Kotlin matches the
+  // parsed protocol too).
+  String _customProtocol(String link) {
+    final p = link.split(':').first.toLowerCase();
+    return switch (p) {
+      'vmess' => 'vmess',
+      'vless' => 'vless',
+      'ss' => 'ss',
+      'trojan' || 'vtrojan' => 'trojan',
+      'hysteria2' || 'hy2' => 'hysteria2',
+      'socks' || 'socks5' => 'socks',
+      'http' => 'http',
+      _ => p,
+    };
+  }
+
+  bool _matches(String q, List<String> haystacks) {
+    if (q.isEmpty) return true;
+    return haystacks.any((h) => h.toLowerCase().contains(q));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -319,18 +369,47 @@ class _ServersScreenState extends State<ServersScreen> {
       listenable: appState,
       builder: (context, _) {
         final accent = accentById(appState.store.themeColor);
-        final all = [...appState.servers];
-        final filtered = switch (_tab) {
-          'free' => all.where((s) => s.free).toList(),
-          'premium' => all.where((s) => !s.free).toList(),
-          _ => all,
-        };
-        // Favourites first.
-        filtered.sort((a, b) {
-          final fa = appState.favorites.contains(a.name) ? 0 : 1;
-          final fb = appState.favorites.contains(b.name) ? 0 : 1;
-          return fa.compareTo(fb);
-        });
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        final q = _query.trim().toLowerCase();
+        // Feed servers: same search + category tab as Kotlin
+        // (Screens.kt), then favourites first (stable order
+        // otherwise).
+        final filtered = appState.servers.where((s) {
+          final okQuery = _matches(q, [
+            s.name,
+            _serverShortName(s.name),
+            s.country,
+            s.protocol,
+          ]);
+          final okTab =
+              _tab == 'all' || (_tab == 'free' ? s.free : !s.free);
+          return okQuery && okTab;
+        }).toList()
+          ..sort((a, b) {
+            final fa = appState.favorites.contains(a.name) ? 0 : 1;
+            final fb = appState.favorites.contains(b.name) ? 0 : 1;
+            return fa.compareTo(fb);
+          });
+        // Custom servers: same search + category tab (a custom key
+        // is never free, like Kotlin's CustomServers free=false),
+        // favourites first.
+        final showCustom = _tab != 'free';
+        final customFiltered = showCustom
+            ? (appState.customServers.where((c) {
+                  return _matches(q, [
+                    c.name,
+                    _serverShortName(c.name),
+                    _customProtocol(c.link),
+                  ]);
+                }).toList()
+              ..sort((a, b) {
+                final fa = appState.favorites.contains(a.name) ? 0 : 1;
+                final fb = appState.favorites.contains(b.name) ? 0 : 1;
+                return fa.compareTo(fb);
+              }))
+            : <CustomServerEntry>[];
+        final manualCustoms =
+            customFiltered.where((c) => c.subId == null).toList();
         return Scaffold(
           appBar: AppBar(
             title: Text(_t('servers')),
@@ -350,90 +429,134 @@ class _ServersScreenState extends State<ServersScreen> {
               ),
             ],
           ),
-          body: Column(
-            children: [
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: SegmentedButton<String>(
-                  segments: [
-                    ButtonSegment(value: 'all', label: Text(_t('all'))),
-                    ButtonSegment(value: 'free', label: Text(_t('free'))),
-                    ButtonSegment(
-                        value: 'premium', label: Text(_t('premium'))),
-                  ],
-                  selected: {_tab},
-                  onSelectionChanged: (s) => setState(() => _tab = s.first),
-                ),
-              ),
-              if (appState.serversError.isNotEmpty)
+          body: ScreenBackground(
+            accent: accent.accent,
+            dark: dark,
+            child: Column(
+              children: [
                 Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(_t('network_error'),
-                      style: const TextStyle(color: Colors.redAccent)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(value: 'all', label: Text(_t('all'))),
+                      ButtonSegment(value: 'free', label: Text(_t('free'))),
+                      ButtonSegment(
+                          value: 'premium', label: Text(_t('premium'))),
+                    ],
+                    selected: {_tab},
+                    onSelectionChanged: (s) => setState(() => _tab = s.first),
+                  ),
                 ),
-              if (appState.serversLoading)
-                const LinearProgressIndicator(),
-              Expanded(
-                child: ListView(
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: TextField(
+                    decoration: InputDecoration(
+                      hintText: _t('search_hint'),
+                      prefixIcon: const Icon(Icons.search),
+                      border: const OutlineInputBorder(
+                        borderRadius: BorderRadius.all(Radius.circular(12)),
+                      ),
+                    ),
+                    onChanged: (v) => setState(() => _query = v),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (appState.serversError.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(_t('network_error'),
+                        style: const TextStyle(color: Colors.redAccent)),
+                  ),
+                if (appState.serversLoading)
+                  const LinearProgressIndicator(),
+                Expanded(
+                  child: ListView(
                   children: [
-                    ...filtered.map((s) => _serverTile(context, s, accent)),
-                    if (appState.customServers.isNotEmpty) ...[
-                      ListTile(
-                        title: Text(_t('my_servers'),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.bold)),
-                      ),
-                      ...appState.customServers.map((c) => _customTile(c)),
-                    ],
-                    ListTile(
-                      leading: const Icon(Icons.add),
-                      title: Text(_t('add_key')),
-                      onTap: () => _showAddKeyDialog(context),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.subscriptions),
-                      title: Text(_t('add_sub')),
-                      onTap: () => _showAddSubDialog(context),
-                    ),
-                    if (appState.subscriptions.isNotEmpty) ...[
-                      ListTile(
-                        title: Text(_t('my_subs'),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.bold)),
-                      ),
-                      ...appState.subscriptions.map((sub) => ListTile(
-                            leading: const Icon(Icons.rss_feed),
-                            title: Text(sub.name),
-                            subtitle: Text(sub.url),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  icon: const Icon(Icons.refresh, size: 20),
-                                  onPressed: appState.subLoading
-                                      ? null
-                                      : () =>
-                                          appState.refreshSubscription(sub.id),
-                                ),
-                                IconButton(
-                                  icon: const Icon(Icons.delete, size: 20),
-                                  onPressed: () =>
-                                      appState.removeSubscription(sub.id),
-                                ),
-                              ],
+                    // ---- My Servers (Kotlin order: Screens.kt) ----
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(_t('my_servers'),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16)),
+                          ),
+                          if (appState.subscriptions.isNotEmpty)
+                            IconButton(
+                              icon: const Icon(Icons.refresh, size: 20),
+                              tooltip: _t('refresh'),
+                              onPressed: appState.subLoading
+                                  ? null
+                                  : () => appState.refreshSubscriptions(),
                             ),
-                          )),
+                          ElevatedButton(
+                            onPressed: () => _showAddKeyDialog(context),
+                            child: Text(_t('add_key')),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: () => _showAddSubDialog(context),
+                            child: Text(_t('add_sub')),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // One header row per subscription, then its servers.
+                    for (final sub in appState.subscriptions) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(sub.name,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold)),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.refresh, size: 20),
+                              onPressed: appState.subLoading
+                                  ? null
+                                  : () =>
+                                      appState.refreshSubscription(sub.id),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete, size: 20),
+                              onPressed: () =>
+                                  appState.removeSubscription(sub.id),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ...customFiltered
+                          .where((c) => c.subId == sub.id)
+                          .map((c) => _customTile(c)),
                     ],
+                    // Pasted keys (no subscription).
+                    ...manualCustoms.map((c) => _customTile(c)),
+                    // ---- Servers section ----
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
+                      child: Text(_t('servers_section'),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 16)),
+                    ),
+                    ...filtered.map((s) => _serverTile(context, s, accent)),
                   ],
                 ),
               ),
             ],
           ),
-        );
-      },
-    );
-  }
+        ),
+      );
+    },
+  );
+}
 
   Widget _serverTile(BuildContext context, ServerInfo s, AccentPalette accent) {
     final selected = appState.selectedServerName == s.name;
@@ -444,8 +567,7 @@ class _ServersScreenState extends State<ServersScreen> {
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       color: selected ? accent.accent.withValues(alpha: 0.12) : null,
       child: ListTile(
-        leading: Text(flagEmoji(s.country),
-            style: const TextStyle(fontSize: 22)),
+        leading: FlagImage(s.country),
         title: Text(_serverShortName(s.name),
             style: TextStyle(
                 fontWeight:
@@ -625,12 +747,17 @@ class _RedeemScreenState extends State<RedeemScreen> {
     return ListenableBuilder(
       listenable: appState,
       builder: (context, _) {
+        final accent = accentById(appState.store.themeColor);
+        final dark = Theme.of(context).brightness == Brightness.dark;
         final loading = appState.redeemState == RedeemState.loading;
         return Scaffold(
           appBar: AppBar(title: Text(_t('tab_redeem'))),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
+          body: ScreenBackground(
+            accent: accent.accent,
+            dark: dark,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (appState.isPremium)
@@ -705,6 +832,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
               ],
             ),
           ),
+          ),
         );
       },
     );
@@ -755,13 +883,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (context, _) {
         final store = appState.store;
         final accent = accentById(store.themeColor);
+        final dark = Theme.of(context).brightness == Brightness.dark;
         return Scaffold(
           appBar: AppBar(title: Text(_t('settings'))),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+          body: ScreenBackground(
+            accent: accent.accent,
+            dark: dark,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 _section(_t('appearance')),
                 ListTile(
                   title: Text(_t('theme_mode')),
@@ -945,12 +1077,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     }
                   },
                 ),
+                const Divider(),
+                _section(_t('diagnostics')),
+                ListTile(
+                  title: Text(_t('stats_status')),
+                  subtitle: Text(appState.core.lastStatsError.isEmpty
+                      ? _t('stats_ok')
+                      : '${_t('stats_failed')}: ${appState.core.lastStatsError}'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.folder_open),
+                  title: Text(_t('open_logs')),
+                  subtitle: Text(_t('open_logs_sub')),
+                  trailing: const Icon(Icons.open_in_new, size: 18),
+                  onTap: _openLogFolder,
+                ),
               ],
             ),
+          ),
           ),
         );
       },
     );
+  }
+
+  Future<void> _openLogFolder() async {
+    try {
+      final path = appState.core.logPath;
+      if (path.isEmpty) return;
+      final dir = File(path).parent.path;
+      await Process.run('explorer.exe', [dir]);
+    } catch (_) {}
   }
 
   Widget _section(String title) => Padding(

@@ -218,6 +218,32 @@ class AppStore {
   bool get minimizeToTray => _get<bool>('minimizeToTray', true);
   Future<void> setMinimizeToTray(bool v) => _set('minimizeToTray', v);
 
+  // -- window geometry (remembered across launches) --
+  // 0 means "never saved" — the caller falls back to the default.
+  double _getDouble(String key, double fallback) {
+    final v = _data[key];
+    if (v is num) return v.toDouble();
+    return fallback;
+  }
+
+  double get windowWidth => _getDouble('windowWidth', 0);
+  double get windowHeight => _getDouble('windowHeight', 0);
+  double get windowX => _getDouble('windowX', 0);
+  double get windowY => _getDouble('windowY', 0);
+
+  Future<void> setWindowGeometry({
+    required double width,
+    required double height,
+    required double x,
+    required double y,
+  }) async {
+    _data['windowWidth'] = width;
+    _data['windowHeight'] = height;
+    _data['windowX'] = x;
+    _data['windowY'] = y;
+    await _save();
+  }
+
   int get premiumDaysLeft => _get<int>('premiumDaysLeft', 0);
   Future<void> setPremiumDaysLeft(int v) => _set('premiumDaysLeft', v);
 

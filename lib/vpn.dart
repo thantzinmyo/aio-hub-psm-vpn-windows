@@ -49,6 +49,33 @@ class VpnCore {
   /// Called when the core exits while it should be running.
   void Function()? onUnexpectedExit;
 
+  /// Last stats-query failure, '' when the last query worked (or no
+  /// query has run yet). Shown in Settings → Diagnostics so a silent
+  /// 0 B counters bug leaves a trail instead of nothing.
+  String lastStatsError = '';
+
+  /// App diagnostics log (queryStats failures etc.) — same folder as
+  /// v2ray.log. Never contains server links, UUIDs or hosts.
+  String _diagLogPath = '';
+
+  String get diagLogPath => _diagLogPath;
+
+  Future<void> _diagLog(String line) async {
+    try {
+      final path = _diagLogPath;
+      if (path.isEmpty) return;
+      final f = File(path);
+      if (await f.exists() && await f.length() > 64 * 1024) {
+        // Keep the file small: drop the oldest half.
+        final text = await f.readAsString();
+        final keepFrom = text.length ~/ 2;
+        await f.writeAsString(text.substring(keepFrom));
+      }
+      final stamp = DateTime.now().toIso8601String();
+      await f.writeAsString('[$stamp] $line\n', mode: FileMode.append);
+    } catch (_) {}
+  }
+
   /// Last known traffic counters (bytes) from `v2ray api`.
   int lastUplink = 0;
   int lastDownlink = 0;
@@ -105,9 +132,14 @@ class VpnCore {
     final support = await _supportDir();
     final configPath = '${support.path}\\v2ray-config.json';
     _logPath = '${support.path}\\v2ray.log';
+    _diagLogPath = '${support.path}\\app.log';
     final config = V2RayConfig.build(server, dnsServers,
         bypassDomains: bypassDomains);
     await File(configPath).writeAsString(config);
+    // A previous v2ray.exe can outlive the app (closed/killed while
+    // connected) and keep holding 10808/10809/18080. Kill only the
+    // process holding OUR ports — never every v2ray.exe on the box.
+    await _clearStaleCoreProcesses();
     // Fresh log per start (truncate).
     _logSink?.close();
     _logSink = File(_logPath).openWrite(mode: FileMode.write);
@@ -140,9 +172,12 @@ class VpnCore {
       }
     });
 
-    // Wait for the SOCKS inbound to accept connections (up to 10s).
+    // Wait for the SOCKS inbound to accept connections (up to 30s —
+    // a slow PC / Defender scanning v2ray.exe on first run can take
+    // well over the old 10s; the loop breaks early on success or on
+    // core exit, so the happy path costs nothing extra).
     var up = false;
-    for (var i = 0; i < 50; i++) {
+    for (var i = 0; i < 150; i++) {
       if (exited) break;
       try {
         final s = await Socket.connect('127.0.0.1', kSocksPort,
@@ -154,7 +189,12 @@ class VpnCore {
         await Future.delayed(const Duration(milliseconds: 200));
       }
     }
-    if (!up) {
+    // The SOCKS port answering is not proof OUR core is up: a stale
+    // v2ray.exe from an earlier session could be holding the port.
+    // _clearStaleCoreProcesses runs before start, and this check
+    // closes the remaining gap — if our own process died mid-wait,
+    // fail instead of enabling the proxy at a dead port.
+    if (!up || exited) {
       await _killProcess();
       state = CoreState.failed;
       error = exited
@@ -236,52 +276,155 @@ class VpnCore {
     _logSink = null;
   }
 
+  /// Kill any process currently LISTENING on our core ports
+  /// (10808/10809/18080) — a v2ray.exe left over from an earlier
+  /// session (app closed/killed while connected). Scoped to the
+  /// port holder only: PIDs come from Get-NetTCPConnection for
+  /// exactly these ports, and our own PID is never killed. Returns
+  /// true when the ports are free afterwards.
+  Future<bool> _clearStaleCoreProcesses() async {
+    try {
+      const ports = [kSocksPort, kHttpPort, kApiPort];
+      final r = await runPowerShell(
+        'Get-NetTCPConnection -State Listen | Where-Object { \$_.LocalPort -in ${ports.join(',')} } | Select-Object -ExpandProperty OwningProcess -Unique',
+        timeout: const Duration(seconds: 10),
+      );
+      if (!r.ok) return false;
+      final myPid = pid;
+      final pids = <int>{
+        for (final m in RegExp(r'\d+').allMatches(r.stdout))
+          int.tryParse(m.group(0)!) ?? -1,
+      }..remove(-1)..remove(myPid);
+      if (pids.isEmpty) return true;
+      for (final p in pids) {
+        try {
+          await Process.run('taskkill', ['/F', '/PID', '$p']).timeout(
+              const Duration(seconds: 5));
+        } catch (_) {}
+      }
+      // Confirm the ports are actually free now (up to ~2s).
+      for (var i = 0; i < 10; i++) {
+        var busy = false;
+        for (final port in ports) {
+          try {
+            final s = await Socket.connect('127.0.0.1', port,
+                timeout: const Duration(milliseconds: 150));
+            s.destroy();
+            busy = true;
+          } catch (_) {}
+        }
+        if (!busy) return true;
+        await Future.delayed(const Duration(milliseconds: 200));
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool get isRunning => state == CoreState.running && _process != null;
 
   // -- stats via `v2ray api` ----------------------------------------
   // v2ray-core v5 removed the standalone v2ctl binary (PR #488);
-  // the `api` subcommand is built into v2ray.exe itself, with the
-  // same arguments and text-format output as the old v2ctl.
+  // the `api` subcommand is built into v2ray.exe itself. In v5 the
+  // stats call is `v2ray api stats --server=127.0.0.1:18080 -json
+  // <pattern>` (v5.53 main/commands/all/api/stats.go) — the old
+  // v4-style `api StatsService.QueryStats 'pattern: ...'` subcommand
+  // does NOT exist in v5, so it exited non-zero on every call and
+  // counters stayed 0 B forever. -json gives exact byte counts
+  // (protojson int64s are strings); the plain table output only
+  // prints human-rounded sizes ("12.3 KB").
+  //
+  // Failures are recorded (lastStatsError + app.log) instead of
+  // failing silently — a 0 B display must leave a trail.
 
   /// Query uplink/downlink bytes for the proxy outbound.
   /// Returns null when the query fails (best-effort — the UI shows
-  /// time connected instead).
+  /// time connected instead). The failure reason is kept in
+  /// [lastStatsError] and appended to app.log.
   Future<(int, int)?> queryStats() async {
     final dir = await v2rayDir();
-    if (dir == null) return null;
+    if (dir == null) {
+      _noteStatsFailure('no v2ray dir');
+      return null;
+    }
     final v2ray = File('${dir.path}\\v2ray.exe');
-    if (!await v2ray.exists()) return null;
+    if (!await v2ray.exists()) {
+      _noteStatsFailure('v2ray.exe missing');
+      return null;
+    }
     try {
       final res = await Process.run(
         v2ray.path,
         [
           'api',
+          'stats',
           '--server=127.0.0.1:$kApiPort',
-          'StatsService.QueryStats',
-          'pattern: "outbound>>>proxy>>>traffic>>>" reset: false',
+          '-json',
+          'outbound>>>proxy>>>traffic>>>',
         ],
         stdoutEncoding: utf8,
         stderrEncoding: utf8,
       ).timeout(const Duration(seconds: 5));
-      if (res.exitCode != 0) return null;
+      if (res.exitCode != 0) {
+        _noteStatsFailure(
+            'api exit ${res.exitCode}',
+            _shortSnippet((res.stderr as String?) ?? '') +
+                _shortSnippet((res.stdout as String?) ?? ''));
+        return null;
+      }
       final out = (res.stdout as String?) ?? '';
-      final up = _parseStat(out, 'uplink');
-      final down = _parseStat(out, 'downlink');
-      if (up == null || down == null) return null;
+      final up = parseStatsJson(out, 'uplink');
+      final down = parseStatsJson(out, 'downlink');
+      if (up == null || down == null) {
+        _noteStatsFailure('api parse failed', _shortSnippet(out));
+        return null;
+      }
+      lastStatsError = '';
       lastUplink = up;
       lastDownlink = down;
       return (up, down);
-    } catch (_) {
+    } on TimeoutException {
+      _noteStatsFailure('api timeout');
+      return null;
+    } catch (e) {
+      _noteStatsFailure('api error: $e');
       return null;
     }
   }
 
-  int? _parseStat(String out, String direction) {
-    final m = RegExp(
-            'traffic>>>$direction"[^0-9]*value:\\s*(\\d+)',
-            multiLine: true)
-        .firstMatch(out);
-    if (m == null) return null;
-    return int.tryParse(m.group(1)!);
+  void _noteStatsFailure(String reason, [String detail = '']) {
+    lastStatsError = reason;
+    final d = detail.isEmpty ? '' : ' — $detail';
+    unawaited(_diagLog('stats: $reason$d'));
   }
+
+  static String _shortSnippet(String s) {
+    final t = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (t.isEmpty) return '';
+    return t.length > 200 ? '${t.substring(0, 200)}…' : t;
+  }
+}
+
+/// Parse one direction's byte count out of `v2ray api stats -json`
+/// output: {"stat":[{"name":"outbound>>>proxy>>>traffic>>>uplink",
+/// "value":"12345"}, ...]} — protojson encodes int64 values as
+/// strings. Returns null when the direction is absent/unparsable.
+int? parseStatsJson(String out, String direction) {
+  try {
+    final data = jsonDecode(out);
+    if (data is! Map<String, dynamic>) return null;
+    final stats = data['stat'];
+    if (stats is! List) return null;
+    for (final s in stats) {
+      if (s is! Map<String, dynamic>) continue;
+      final name = (s['name'] ?? '').toString();
+      if (!name.endsWith('>>>$direction')) continue;
+      final v = s['value'];
+      if (v is String) return int.tryParse(v);
+      if (v is num) return v.toInt();
+      return null;
+    }
+  } catch (_) {}
+  return null;
 }

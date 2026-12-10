@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:aio_hub_psm_vpn/app_state.dart';
 import 'package:aio_hub_psm_vpn/backend.dart';
+import 'package:aio_hub_psm_vpn/vpn.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String b64(String s) => base64Encode(utf8.encode(s));
@@ -113,6 +114,91 @@ void main() {
       expect(LinkParser.parse('vmess://%%%'), isNull);
     });
 
+    test('vmess accepts string port/aid (live feed sends "aid": "0")', () {
+      final link =
+          'vmess://${b64(jsonEncode({'v': '2', 'ps': 'Test', 'add': '1.2.3.4', 'port': '443', 'id': '11111111-2222-3333-4444-555555555555', 'aid': '0', 'net': 'tcp', 'tls': 'tls'}))}';
+      final p = LinkParser.parse(link);
+      expect(p, isA<VmessServer>());
+      expect((p as VmessServer).port, 443);
+      expect(p.alterId, 0);
+    });
+
+    test('vmess rejects empty id / address', () {
+      final noId =
+          'vmess://${b64(jsonEncode({'add': '1.2.3.4', 'port': 443, 'id': '', 'aid': 0, 'net': 'tcp'}))}';
+      expect(LinkParser.parse(noId), isNull);
+      final noAddr =
+          'vmess://${b64(jsonEncode({'add': '', 'port': 443, 'id': '11111111-2222-3333-4444-555555555555', 'aid': 0, 'net': 'tcp'}))}';
+      expect(LinkParser.parse(noAddr), isNull);
+    });
+
+    test('vless tolerates a raw % in a query value', () {
+      final p = LinkParser.parse(
+          'vless://11111111-2222-3333-4444-555555555555@5.6.7.8:443?encryption=none&security=tls&type=ws&sni=100%test&path=%2Fws#Test');
+      expect(p, isA<VlessServer>());
+      expect((p as VlessServer).sni, '100%test');
+    });
+
+    test('vless rejects a non-numeric port', () {
+      expect(
+          LinkParser.parse(
+              'vless://11111111-2222-3333-4444-555555555555@5.6.7.8:abc?security=tls&type=tcp'),
+          isNull);
+    });
+
+    test('vless flow without TLS is unsupported, not invalid', () {
+      const link =
+          'vless://11111111-2222-3333-4444-555555555555@5.6.7.8:443?encryption=none&security=none&type=tcp&flow=xtls-rprx-vision#V';
+      expect(LinkParser.isUnsupportedProtocol(link), true);
+      expect(LinkParser.parse(link), isNull);
+    });
+
+    test('vless flow with TLS parses', () {
+      final p = LinkParser.parse(
+          'vless://11111111-2222-3333-4444-555555555555@5.6.7.8:443?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision#V');
+      expect(p, isA<VlessServer>());
+      expect((p as VlessServer).flow, 'xtls-rprx-vision');
+    });
+
+    // Verified against v2ray-core v5.53.0 source (core.go: version
+    // "5.53.0"): REALITY, xhttp and the uTLS fingerprint do NOT exist
+    // in the official core — REALITY is Xray-only, xhttp is
+    // Xray-only, the TLS Config proto has no fingerprint field.
+    // These tests lock in the refusal so a future "add" cannot ship
+    // a config the core silently mishandles.
+    test('vless reality stays unsupported (core has no REALITY)', () {
+      // A COMPLETE reality link (pbk/sid/sni/fp all present) — the
+      // link is fine, the core cannot speak it: the v4 JSON loader
+      // has no realitySettings key and silently ignores
+      // security=reality, so the link must be refused, not built.
+      const link =
+          'vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=reality&type=tcp&sni=example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd#SG-Reality';
+      expect(LinkParser.isUnsupportedProtocol(link), true);
+      expect(LinkParser.parse(link), isNull);
+    });
+
+    test('vless xhttp and httpupgrade stay unsupported', () {
+      const xhttp =
+          'vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=tls&type=xhttp&path=%2Fx&host=example.com#X';
+      expect(LinkParser.isUnsupportedProtocol(xhttp), true);
+      expect(LinkParser.parse(xhttp), isNull);
+      const hu =
+          'vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=tls&type=httpupgrade&path=%2Fx&host=example.com#H';
+      expect(LinkParser.isUnsupportedProtocol(hu), true);
+      expect(LinkParser.parse(hu), isNull);
+    });
+
+    test('vmess xhttp and httpupgrade stay unsupported', () {
+      final xhttp =
+          'vmess://${b64(jsonEncode({'v': '2', 'ps': 'X', 'add': '1.2.3.4', 'port': 443, 'id': '11111111-2222-3333-4444-555555555555', 'aid': 0, 'net': 'xhttp', 'host': 'example.com', 'path': '/x', 'tls': 'tls'}))}';
+      expect(LinkParser.isUnsupportedProtocol(xhttp), true);
+      expect(LinkParser.parse(xhttp), isNull);
+      final hu =
+          'vmess://${b64(jsonEncode({'v': '2', 'ps': 'H', 'add': '1.2.3.4', 'port': 443, 'id': '11111111-2222-3333-4444-555555555555', 'aid': 0, 'net': 'httpupgrade', 'host': 'example.com', 'path': '/x', 'tls': 'tls'}))}';
+      expect(LinkParser.isUnsupportedProtocol(hu), true);
+      expect(LinkParser.parse(hu), isNull);
+    });
+
     test('displayName uses fragment', () {
       expect(
           LinkParser.displayName(
@@ -177,6 +263,20 @@ void main() {
       expect(out.containsKey('mux'), false);
     });
 
+    test('vless fp is dropped, never emitted into tlsSettings', () {
+      // The core's TLS Config proto (v5.53.0) has no fingerprint
+      // field — emitting one would be silently discarded, so the
+      // builder must not invent it. A link carrying fp still parses.
+      final p = LinkParser.parse(
+          'vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=tls&type=tcp&sni=example.com&fp=chrome#F');
+      expect(p, isA<VlessServer>());
+      final cfg = jsonDecode(V2RayConfig.build(p!, []));
+      final out = (cfg['outbounds'] as List).first;
+      final tls = (out['streamSettings'] as Map)['tlsSettings'] as Map;
+      expect(tls.containsKey('fingerprint'), false);
+      expect(tls['serverName'], 'example.com');
+    });
+
     test('bypass domains go direct before the catch-all', () {
       final server = TrojanServer(
           address: '1.2.3.4', port: 443, password: 'pw', sni: 'example.com');
@@ -194,6 +294,26 @@ void main() {
           address: '1.2.3.4', port: 443, password: 'pw', sni: 'example.com');
       final cfg = jsonDecode(V2RayConfig.build(server, ['9.9.9.9']));
       expect(cfg['dns']['servers'], ['9.9.9.9']);
+    });
+  });
+
+  group('parseStatsJson', () {
+    // Realistic `v2ray api stats -json` output (v5.53, protojson —
+    // int64 values are strings).
+    const out =
+        '{"stat":[{"name":"outbound>>>proxy>>>traffic>>>downlink","value":"67890"},{"name":"outbound>>>proxy>>>traffic>>>uplink","value":"12345"}]}';
+
+    test('parses uplink and downlink', () {
+      expect(parseStatsJson(out, 'uplink'), 12345);
+      expect(parseStatsJson(out, 'downlink'), 67890);
+    });
+
+    test('returns null for a missing direction or garbage', () {
+      expect(parseStatsJson(out, 'other'), isNull);
+      expect(parseStatsJson('not json', 'uplink'), isNull);
+      expect(parseStatsJson('{"stat":[]}', 'uplink'), isNull);
+      expect(parseStatsJson('{"stat":[{"name":"x","value":"abc"}]}', 'uplink'),
+          isNull);
     });
   });
 

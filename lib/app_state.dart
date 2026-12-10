@@ -716,6 +716,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Refresh every subscription, one after another (the My Servers
+  /// header button in Kotlin's Servers screen).
+  Future<void> refreshSubscriptions() async {
+    for (final sub in [...subscriptions]) {
+      await refreshSubscription(sub.id);
+    }
+  }
+
   Future<void> refreshSubscription(String id) async {
     final sub = subscriptions.where((s) => s.id == id).firstOrNull;
     if (sub == null || subLoading) return;

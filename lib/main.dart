@@ -4,19 +4,38 @@
 // run as a subprocess (see vpn.dart); this UI mirrors the Android
 // app's Home / Servers / Redeem / Settings layout in gold + black.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:screen_retriever/screen_retriever.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app_state.dart';
+import 'network_background.dart';
 import 'screens.dart';
 import 'strings.dart';
 import 'system.dart';
 import 'theme.dart';
+import 'window_geometry.dart';
 
 late AppState appState;
+
+/// Persist the current window bounds (skipped while maximized —
+// the maximized rect is not a size the user chose).
+Future<void> saveWindowGeometry() async {
+  try {
+    if (await windowManager.isMaximized()) return;
+    final b = await windowManager.getBounds();
+    await appState.store.setWindowGeometry(
+      width: b.width,
+      height: b.height,
+      x: b.left,
+      y: b.top,
+    );
+  } catch (_) {}
+}
 
 Future<void> openUrl(String url) async {
   try {
@@ -34,13 +53,32 @@ void main() async {
   appState = AppState(store: store, deviceId: deviceId);
 
   const windowOptions = WindowOptions(
-    size: Size(430, 800),
-    minimumSize: Size(380, 640),
-    center: true,
+    size: Size(kDefaultWindowWidth, kDefaultWindowHeight),
+    minimumSize: Size(kMinWindowWidth, kMinWindowHeight),
+    center: false,
     title: 'AIO HUB PSM VPN',
     titleBarStyle: TitleBarStyle.normal,
   );
+  // Restore the last size/position when it is still on-screen,
+  // otherwise the 1280x800 default (desktop visible on all sides).
+  Size workSize = const Size(1920, 1040);
+  Offset workOffset = Offset.zero;
+  try {
+    final display = await screenRetriever.getPrimaryDisplay();
+    workSize = display.visibleSize ?? display.size;
+    workOffset = display.visiblePosition ?? Offset.zero;
+  } catch (_) {}
+  final bounds = resolveWindowGeometry(
+    workSize: workSize,
+    workOffset: workOffset,
+    savedWidth: store.windowWidth,
+    savedHeight: store.windowHeight,
+    savedX: store.windowX,
+    savedY: store.windowY,
+  );
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.setPosition(bounds.topLeft);
+    await windowManager.setSize(bounds.size);
     await windowManager.show();
     await windowManager.focus();
   });
@@ -104,6 +142,7 @@ Future<void> _rebuildTrayMenu() async {
 }
 
 Future<void> _quitApp() async {
+  await saveWindowGeometry();
   await appState.disconnect();
   await trayManager.destroy();
   await windowManager.destroy();
@@ -129,6 +168,7 @@ class _AioAppState extends State<AioApp> with WindowListener {
 
   @override
   void dispose() {
+    _geomTimer?.cancel();
     windowManager.removeListener(this);
     appState.removeListener(_checkDialogs);
     super.dispose();
@@ -138,11 +178,46 @@ class _AioAppState extends State<AioApp> with WindowListener {
   void onWindowClose() async {
     // Close button minimizes to tray (when enabled) instead of
     // quitting — the VPN keeps running in the background.
+    await saveWindowGeometry();
     if (appState.store.minimizeToTray) {
       await windowManager.hide();
     } else {
       await _quitApp();
     }
+  }
+
+  Timer? _geomTimer;
+
+  void _scheduleGeometrySave() {
+    _geomTimer?.cancel();
+    _geomTimer =
+        Timer(const Duration(milliseconds: 500), saveWindowGeometry);
+  }
+
+  @override
+  void onWindowMoved() => _scheduleGeometrySave();
+
+  @override
+  void onWindowResized() => _scheduleGeometrySave();
+
+  @override
+  void onWindowFocus() {
+    windowActive.value = true;
+  }
+
+  @override
+  void onWindowBlur() {
+    windowActive.value = false;
+  }
+
+  @override
+  void onWindowMinimize() {
+    windowActive.value = false;
+  }
+
+  @override
+  void onWindowRestore() {
+    windowActive.value = true;
   }
 
   @override

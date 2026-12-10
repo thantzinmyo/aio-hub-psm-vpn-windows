@@ -308,16 +308,35 @@ String? _decodeBase64Text(String input) {
   }
 }
 
+/// Decode one percent-encoded component leniently: a stray raw `%`
+/// (unencoded in the link) must not kill the whole link — fall back
+/// to the raw text for that value.
+String _decodeComponentLenient(String s) {
+  try {
+    return Uri.decodeComponent(s);
+  } catch (_) {
+    return s;
+  }
+}
+
 Map<String, String> _queryParams(String query) {
   if (query.isEmpty) return {};
   final out = <String, String>{};
   for (final part in query.split('&')) {
     final idx = part.indexOf('=');
     if (idx < 0) continue;
-    out[Uri.decodeComponent(part.substring(0, idx))] =
-        Uri.decodeComponent(part.substring(idx + 1));
+    out[_decodeComponentLenient(part.substring(0, idx))] =
+        _decodeComponentLenient(part.substring(idx + 1));
   }
   return out;
+}
+
+/// Parse an int that may be a JSON number OR a numeric string
+/// (some VMess generators emit "port": "443" / "aid": "0").
+int _parseIntTolerant(dynamic value, int fallback) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim()) ?? fallback;
+  return fallback;
 }
 
 bool _paramBool(Map<String, String> p, List<String> names) =>
@@ -499,8 +518,23 @@ class LinkParser {
       if (raw.startsWith('vless://')) {
         final uri = Uri.parse(raw);
         final p = _queryParams(uri.query);
-        return p['security']?.toLowerCase() == 'reality' ||
-            ['xhttp', 'httpupgrade'].contains(p['type']?.toLowerCase());
+        // REALITY is NOT in v2ray-core v5.53.0 (verified against the
+        // v5.53.0 source: zero "reality" hits in the whole tree, no
+        // realitySettings key in the JSON loader) — the official core
+        // cannot speak it, so it stays unsupported. (Xray-only.)
+        if (p['security']?.toLowerCase() == 'reality' ||
+            ['xhttp', 'httpupgrade'].contains(p['type']?.toLowerCase())) {
+          return true;
+        }
+        // xtls-rprx-vision (or any flow) requires TLS — a link that
+        // asks for a flow with security=none is contradictory and
+        // the core rejects the config at startup.
+        final flow = (p['flow'] ?? '').toLowerCase();
+        if (flow.isNotEmpty &&
+            (p['security'] ?? '').toLowerCase() == 'none') {
+          return true;
+        }
+        return false;
       }
       if (raw.startsWith('vmess://')) {
         final text = _decodeBase64Text(raw.substring(8));
@@ -526,15 +560,27 @@ class LinkParser {
       final j = jsonDecode(text) as Map<String, dynamic>;
       final net = (j['net'] ?? 'tcp').toString().toLowerCase();
       if (net == 'xhttp' || net == 'httpupgrade') return null;
+      final address = (j['add'] ?? '').toString().trim();
+      final uuid = (j['id'] ?? '').toString().trim();
+      // A link with no address / id can never connect — fail here
+      // with a clean 'invalid key' instead of killing the core.
+      if (address.isEmpty || uuid.isEmpty) return null;
+      final port = _parseIntTolerant(j['port'], 443);
+      if (port < 1 || port > 65535) return null;
+      final tlsRaw = j['tls'];
+      final tls = tlsRaw is bool
+          ? tlsRaw
+          : tlsRaw.toString().toLowerCase() == 'tls' ||
+              tlsRaw.toString().toLowerCase() == 'true';
       return VmessServer(
-        address: (j['add'] ?? '').toString(),
-        port: (j['port'] as num?)?.toInt() ?? 443,
-        uuid: (j['id'] ?? '').toString(),
-        alterId: (j['aid'] as num?)?.toInt() ?? 0,
+        address: address,
+        port: port,
+        uuid: uuid,
+        alterId: _parseIntTolerant(j['aid'], 0),
         network: net,
         host: (j['host'] ?? '').toString(),
         path: (j['path'] ?? '').toString(),
-        tls: (j['tls'] ?? 'none').toString().toLowerCase() == 'tls',
+        tls: tls,
       );
     } catch (_) {
       return null;
@@ -550,9 +596,17 @@ class LinkParser {
       if (host.isEmpty) return null;
       final p = _queryParams(uri.query);
       final security = (p['security'] ?? '').toLowerCase();
+      // REALITY: not in v2ray-core v5.53.0 (see isUnsupportedProtocol)
+      // — a config with security=reality would load with NO security
+      // applied, so refuse the link instead of building it.
       if (security == 'reality') return null;
       final type = (p['type'] ?? '').toLowerCase();
       if (type == 'xhttp' || type == 'httpupgrade') return null;
+      final flow = p['flow'] ?? '';
+      // A flow (xtls-rprx-vision) requires TLS — with security=none
+      // the core rejects the whole config at startup, so treat the
+      // link as unsupported instead of building a doomed config.
+      if (flow.isNotEmpty && security == 'none') return null;
       final network = type == 'ws'
           ? 'ws'
           : type == 'grpc'

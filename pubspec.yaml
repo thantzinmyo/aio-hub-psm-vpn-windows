@@ -17,6 +17,9 @@ dependencies:
   # System tray (Windows) + window controls (minimize to tray).
   tray_manager: ^0.4.0
   window_manager: ^0.5.1
+  # Primary display info (restore window geometry on the right
+  # monitor) — the package window_manager itself builds on.
+  screen_retriever: ^0.2.0
   # App support directory for settings / logs.
   path_provider: ^2.1.5
 
@@ -29,3 +32,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon.png
+    # Country flags (offline — Windows has no flag emoji).
+    - assets/flags/
