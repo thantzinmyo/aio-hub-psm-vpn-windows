@@ -81,25 +81,25 @@ jobs:
       - name: Zip portable build
         shell: pwsh
         run: |
-          Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath 'aio-hub-psm-vpn-windows-1.0.0-portable.zip'
+          Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath 'aio-hub-psm-vpn-windows-1.0.1-portable.zip'
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: aio-hub-psm-vpn-windows-1.0.0-installer
-          path: installer-output/aio-hub-psm-vpn-windows-1.0.0-setup.exe
+          name: aio-hub-psm-vpn-windows-1.0.1-installer
+          path: installer-output/aio-hub-psm-vpn-windows-1.0.1-setup.exe
           if-no-files-found: error
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
         with:
-          name: aio-hub-psm-vpn-windows-1.0.0-portable
-          path: aio-hub-psm-vpn-windows-1.0.0-portable.zip
+          name: aio-hub-psm-vpn-windows-1.0.1-portable
+          path: aio-hub-psm-vpn-windows-1.0.1-portable.zip
           if-no-files-found: error
 
       - name: Upload unpacked Release folder
         uses: actions/upload-artifact@v4
         with:
-          name: aio-hub-psm-vpn-windows-1.0.0-release-folder
+          name: aio-hub-psm-vpn-windows-1.0.1-release-folder
           path: build/windows/x64/runner/Release
           if-no-files-found: error
