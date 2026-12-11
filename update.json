@@ -1,7 +1,9 @@
 {
   "apkUrl": "https://github.com/thantzinmyo/aio-hub-psm-vpn-windows/releases",
   "forceUpdate": false,
-  "notes": "Bug တချို့ ပြင်ပေးထားပါတယ်",
+  "notes": [
+    "Bug တချို့ ပြင်ပေးထားပါတယ်"
+  ],
   "versionCode": 2,
   "versionName": "1.0.1"
 }
