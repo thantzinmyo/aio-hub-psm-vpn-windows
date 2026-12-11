@@ -17,7 +17,7 @@ import 'dart:convert';
 import 'dart:io';
 
 const String kBackendBaseUrl =
-    'https://aio-hub-psm-backend.thantzinmyothant.workers.dev';
+    'https://pzpzzxzwrequtmetzvph.supabase.co/functions/v1/vpn-api';
 const String kUserAgent = 'AIOHUBPSM/1.0 (Windows)';
 const int kFreeDailyLimitSeconds = 7200;
 const int kSocksPort = 10808;
