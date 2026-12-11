@@ -12,6 +12,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install unzip (flutter-action setup.sh needs it)
+        # The 2026-12-07 runner image has no unzip in the Git Bash PATH,
+        # so subosito/flutter-action dies at setup.sh:54 (exit 127).
+        # choco is on the runner (used for Inno Setup below).
+        shell: pwsh
+        run: choco install unzip -y
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
