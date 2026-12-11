@@ -39,7 +39,11 @@ Future<void> saveWindowGeometry() async {
 
 Future<void> openUrl(String url) async {
   try {
-    await Process.run('cmd', ['/c', 'start', '', url]);
+    if (Platform.isMacOS) {
+      await Process.run('open', [url]);
+    } else {
+      await Process.run('cmd', ['/c', 'start', '', url]);
+    }
   } catch (_) {}
 }
 

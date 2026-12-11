@@ -18,7 +18,11 @@ import 'dart:io';
 
 const String kBackendBaseUrl =
     'https://pzpzzxzwrequtmetzvph.supabase.co/functions/v1/vpn-api';
-const String kUserAgent = 'AIOHUBPSM/1.0 (Windows)';
+/// Per-platform user agent so backend logs distinguish the
+/// platforms (Windows reports Windows, macOS reports macOS).
+final String kUserAgent = Platform.isMacOS
+    ? 'AIOHUBPSM/1.0 (macOS)'
+    : 'AIOHUBPSM/1.0 (Windows)';
 const int kFreeDailyLimitSeconds = 7200;
 const int kSocksPort = 10808;
 const int kHttpPort = 10809;
@@ -275,6 +279,30 @@ class ApiClient {
       try {
         final req = await client.getUrl(Uri.parse(
             'https://raw.githubusercontent.com/thantzinmyo/aio-hub-psm-vpn-windows/main/update.json'));
+        req.headers.set('User-Agent', kUserAgent);
+        final res = await req.close().timeout(const Duration(seconds: 20));
+        final body = await res.transform(utf8.decoder).join();
+        if (body.isEmpty) return null;
+        final j = jsonDecode(body);
+        if (j is! Map<String, dynamic>) return null;
+        return UpdateInfo.fromJson(j);
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// macOS update manifest (separate from Windows' update.json).
+  /// Fetched directly from the repo's raw mac-update.json.
+  static Future<UpdateInfo?> getMacUpdate() async {
+    try {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 15);
+      try {
+        final req = await client.getUrl(Uri.parse(
+            'https://raw.githubusercontent.com/thantzinmyo/aio-hub-psm-vpn-windows/main/mac-update.json'));
         req.headers.set('User-Agent', kUserAgent);
         final res = await req.close().timeout(const Duration(seconds: 20));
         final body = await res.transform(utf8.decoder).join();

@@ -969,11 +969,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           subtitle: Text(_t('mode_proxy_sub')),
                           value: 'proxy',
                         ),
-                        RadioListTile<String>(
-                          title: Text('${_t('mode_tun')} (Beta)'),
-                          subtitle: Text(_t('mode_tun_sub')),
-                          value: 'tun',
-                        ),
+                        // TUN is Windows-only for v1 (wintun +
+                        // tun2socks); hidden on macOS, proxy only.
+                        if (!Platform.isMacOS)
+                          RadioListTile<String>(
+                            title: Text('${_t('mode_tun')} (Beta)'),
+                            subtitle: Text(_t('mode_tun_sub')),
+                            value: 'tun',
+                          ),
                       ],
                     ),
                   ),
@@ -1106,7 +1109,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final path = appState.core.logPath;
       if (path.isEmpty) return;
       final dir = File(path).parent.path;
-      await Process.run('explorer.exe', [dir]);
+      if (Platform.isMacOS) {
+        await Process.run('open', [dir]);
+      } else {
+        await Process.run('explorer.exe', [dir]);
+      }
     } catch (_) {}
   }
 

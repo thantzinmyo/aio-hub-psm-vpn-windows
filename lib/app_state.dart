@@ -553,7 +553,9 @@ class AppState extends ChangeNotifier {
   // -- update ---------------------------------------------------------------
 
   Future<void> checkForUpdate({bool manual = false}) async {
-    final info = await ApiClient.getWindowsUpdate();
+    final info = await (Platform.isMacOS
+        ? ApiClient.getMacUpdate()
+        : ApiClient.getWindowsUpdate());
     if (info == null) {
       if (manual) updateCheckMessage = 'check_failed';
       notifyListeners();

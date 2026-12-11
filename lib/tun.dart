@@ -1,5 +1,9 @@
 // TUN mode (Beta, admin required): wintun adapter + tun2socks.
 //
+// macOS: NOT available in v1 — TunManager.start returns false
+// immediately and the UI hides the option (proxy mode only).
+// The code below is Windows-only (wintun / tun2socks.exe / netsh).
+//
 // Recipe (xjasonlyu/tun2socks wiki + Xray-client practice):
 //   tun2socks --device wintun --proxy socks5://127.0.0.1:10808
 //     --interface "<physical interface>"
@@ -35,6 +39,11 @@ class TunManager {
     required int socksPort,
   }) async {
     lastError = '';
+    if (Platform.isMacOS) {
+      lastError =
+          'TUN mode is not available on macOS yet — use Proxy mode.';
+      return false;
+    }
     if (!await isAdmin()) {
       lastError = 'TUN mode needs administrator — restart the app as administrator.';
       return false;

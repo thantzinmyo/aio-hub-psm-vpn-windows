@@ -1,0 +1,86 @@
+name: Build macOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: 'stable'
+
+      - name: pub get
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Build macOS (release)
+        run: flutter build macos --release
+
+      - name: Download V2Ray core v5.53.0 (arm64)
+        run: |
+          curl -L -o v2ray.zip 'https://github.com/v2fly/v2ray-core/releases/download/v5.53.0/v2ray-macos-arm64-v8a.zip'
+          mkdir -p v2ray-core
+          ditto -x -k v2ray.zip v2ray-core
+
+      - name: Stage v2ray core inside the .app
+        run: |
+          APP='build/macos/Build/Products/Release/aio_hub_psm_vpn.app'
+          test -d "$APP" || { echo "missing $APP"; exit 1; }
+          V2DIR="$APP/Contents/Resources/v2ray"
+          mkdir -p "$V2DIR"
+          for name in v2ray geoip.dat geosite.dat; do
+            f=$(find v2ray-core -type f -name "$name" | head -n 1)
+            test -n "$f" || { echo "missing $name in v2ray-core download"; exit 1; }
+            cp "$f" "$V2DIR/"
+          done
+          chmod +x "$V2DIR/v2ray"
+          ls -l "$V2DIR"
+          # User-facing name: "AIO HUB PSM VPN.app" (the bundle is
+          # relocatable; the executable name inside stays the same).
+          mv "$APP" 'build/macos/Build/Products/Release/AIO HUB PSM VPN.app'
+
+      - name: Verify bundle
+        run: |
+          APP='build/macos/Build/Products/Release/AIO HUB PSM VPN.app'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"
+          test -x "$APP/Contents/Resources/v2ray/v2ray" || { echo 'v2ray not executable'; exit 1; }
+          test -f "$APP/Contents/Resources/v2ray/geoip.dat" || { echo 'geoip.dat missing'; exit 1; }
+          test -f "$APP/Contents/Resources/v2ray/geosite.dat" || { echo 'geosite.dat missing'; exit 1; }
+          "$APP/Contents/Resources/v2ray/v2ray" version
+
+      - name: Ad-hoc sign the .app
+        # No Apple Developer account exists: ad-hoc signing only.
+        # Gatekeeper will still ask on first open (expected).
+        # The sandbox is OFF in Release.entitlements so the app can
+        # spawn v2ray and set the system proxy via networksetup.
+        run: |
+          APP='build/macos/Build/Products/Release/AIO HUB PSM VPN.app'
+          codesign --force --deep --sign - --entitlements macos/Runner/Release.entitlements "$APP"
+          codesign --verify --verbose "$APP"
+
+      - name: Zip the .app
+        run: |
+          cd 'build/macos/Build/Products/Release'
+          ditto -c -k --keepParent 'AIO HUB PSM VPN.app' "$GITHUB_WORKSPACE/aio-hub-psm-vpn-macos-1.0.1-app.zip"
+
+      - name: Upload app zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: aio-hub-psm-vpn-macos-1.0.1-app
+          path: aio-hub-psm-vpn-macos-1.0.1-app.zip
+          if-no-files-found: error

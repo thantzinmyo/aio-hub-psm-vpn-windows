@@ -1,11 +1,16 @@
-// Windows system integration: settings store, device ID, system
-// proxy (WinINet, no admin), admin check.
+// Windows + macOS system integration: settings store, device ID,
+// system proxy (WinINet on Windows, networksetup on macOS), admin
+// check.
 //
 // System proxy is changed through PowerShell (registry + WinINet
-// InternetSetOption refresh) — no native FFI needed, and it works
-// without elevation. The previous proxy settings are saved before
-// the first enable and restored on disconnect, so the user's own
-// proxy (if any) is never lost.
+// InternetSetOption refresh) on Windows — no native FFI needed, and
+// it works without elevation. On macOS the same contract (save the
+// user's previous proxy once, restore on disconnect) is implemented
+// with `networksetup` + `scutil`; networksetup needs admin rights
+// and shows the macOS authorization dialog on connect/disconnect.
+// The previous proxy settings are saved before the first enable and
+// restored on disconnect, so the user's own proxy (if any) is never
+// lost.
 
 import 'dart:convert';
 import 'dart:io';
@@ -71,6 +76,8 @@ public static class WinINet {
 ''';
 
 Future<bool> isAdmin() async {
+  // TUN is disabled on macOS, so no admin check is needed there.
+  if (Platform.isMacOS) return false;
   final r = await runPowerShell(
       r'([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)');
   return r.stdout.trim().toLowerCase() == 'true';
@@ -149,7 +156,8 @@ class AppStore {
     if (_loaded) return;
     try {
       final dir = await getApplicationSupportDirectory();
-      _filePath = '${dir.path}\\aiohub_settings.json';
+      _filePath =
+          '${dir.path}${Platform.pathSeparator}aiohub_settings.json';
       final f = File(_filePath!);
       if (await f.exists()) {
         final text = await f.readAsString();
@@ -367,12 +375,16 @@ Future<String> getOrCreateDeviceId(AppStore store) async {
     return existing;
   }
   String? guid;
-  try {
-    final r = await runPowerShell(
-        r"(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid");
-    final text = r.stdout.trim();
-    if (text.isNotEmpty) guid = text;
-  } catch (_) {}
+  if (Platform.isMacOS) {
+    guid = await _macHardwareUuid();
+  } else {
+    try {
+      final r = await runPowerShell(
+          r"(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid");
+      final text = r.stdout.trim();
+      if (text.isNotEmpty) guid = text;
+    } catch (_) {}
+  }
   String id;
   if (guid != null && guid.isNotEmpty) {
     id = deviceIdFromGuid(guid);
@@ -389,6 +401,26 @@ Future<String> getOrCreateDeviceId(AppStore store) async {
   }
   await store.setDeviceId(id);
   return id;
+}
+
+/// macOS hardware UUID (IOPlatformUUID) — same UUID shape as the
+/// Windows MachineGuid, so deviceIdFromGuid applies unchanged.
+Future<String?> _macHardwareUuid() async {
+  try {
+    final res = await Process.run(
+      'ioreg',
+      ['-d2', '-c', 'IOPlatformExpertDevice'],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    ).timeout(const Duration(seconds: 10));
+    if (res.exitCode != 0) return null;
+    final m = RegExp(r'"IOPlatformUUID"\s*=\s*"([^"]+)"')
+        .firstMatch(res.stdout as String? ?? '');
+    final uuid = m?.group(1)?.trim();
+    return (uuid != null && uuid.isNotEmpty) ? uuid : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 // ------------------------------------------------------------------
@@ -411,6 +443,7 @@ class ProxySettings {
 }
 
 Future<ProxySettings?> getCurrentProxy() async {
+  if (Platform.isMacOS) return _macCurrentProxy();
   const script = r'''
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 $p = Get-ItemProperty -Path $key
@@ -436,6 +469,10 @@ Future<bool> _applyProxy(
     {required bool enable,
     required String server,
     required String override}) async {
+  if (Platform.isMacOS) {
+    return _macApplyProxy(
+        enable: enable, server: server, override: override);
+  }
   final escServer = server.replaceAll("'", "''");
   final escOverride = override.replaceAll("'", "''");
   final script = '''
@@ -484,4 +521,152 @@ Future<bool> restoreUserProxy(AppStore store) async {
   }
   await store.setSavedProxy(null);
   return ok;
+}
+
+// ------------------------------------------------------------------
+// macOS system proxy (networksetup + scutil). Same save/restore
+// contract as Windows. networksetup needs admin rights: macOS shows
+// the authorization dialog on connect/disconnect (v1 limitation —
+// a privileged helper would be needed to avoid the prompt).
+// ------------------------------------------------------------------
+
+/// Primary network service name (e.g. "Wi-Fi"): the service on the
+/// default route's interface, else the first enabled service.
+Future<String?> _macPrimaryService() async {
+  try {
+    String? iface;
+    final route = await Process.run(
+      'route',
+      ['-n', 'get', 'default'],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    ).timeout(const Duration(seconds: 10));
+    if (route.exitCode == 0) {
+      iface = RegExp(r'interface:\s*(\S+)')
+          .firstMatch(route.stdout as String? ?? '')
+          ?.group(1);
+    }
+    final order = await Process.run(
+      'networksetup',
+      ['-listnetworkserviceorder'],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    ).timeout(const Duration(seconds: 10));
+    if (order.exitCode != 0) return null;
+    final text = order.stdout as String? ?? '';
+    // "(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)"
+    // Disabled services carry a trailing " *".
+    String? firstEnabled;
+    for (final m in RegExp(
+            r'\(\d+\)\s*(.+)\n\(Hardware Port: [^,]+, Device: (\S+)\)')
+        .allMatches(text)) {
+      final name = (m.group(1) ?? '').trim();
+      final disabled = name.endsWith('*');
+      final clean = name.replaceAll(RegExp(r'\s*\*$'), '');
+      if (clean.isEmpty) continue;
+      firstEnabled ??= disabled ? null : clean;
+      if (iface != null && m.group(2) == iface && !disabled) return clean;
+    }
+    return firstEnabled;
+  } catch (_) {
+    return null;
+  }
+}
+
+int? _scutilInt(String text, String key) {
+  final m =
+      RegExp('$key\\s*:\\s*(\\d+)').firstMatch(text);
+  return m == null ? null : int.tryParse(m.group(1)!);
+}
+
+String _scutilString(String text, String key) {
+  final m = RegExp('$key\\s*:\\s*(.+)').firstMatch(text);
+  return (m?.group(1) ?? '').trim();
+}
+
+/// Read the current system proxy via `scutil --proxy` (service
+/// independent — it reports the primary interface's proxy).
+Future<ProxySettings?> _macCurrentProxy() async {
+  try {
+    final res = await Process.run(
+      'scutil',
+      ['--proxy'],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    ).timeout(const Duration(seconds: 10));
+    if (res.exitCode != 0) return null;
+    final text = res.stdout as String? ?? '';
+    final httpOn = _scutilInt(text, 'HTTPEnable') == 1;
+    final host = _scutilString(text, 'HTTPProxy');
+    final port = _scutilInt(text, 'HTTPPort');
+    final server =
+        host.isEmpty ? '' : (port != null ? '$host:$port' : host);
+    // ExceptionsList is an array printed one entry per line
+    // ("  0 : *.local"). Join with spaces (same shape as Windows).
+    final exceptions = <String>[];
+    final excBlock =
+        RegExp(r'ExceptionsList\s*:\s*<array>\s*\{([^}]*)\}')
+            .firstMatch(text);
+    if (excBlock != null) {
+      for (final m
+          in RegExp(r':\s*(\S+)').allMatches(excBlock.group(1)!)) {
+        exceptions.add(m.group(1)!);
+      }
+    }
+    return ProxySettings(
+      enabled: httpOn,
+      server: server,
+      override: exceptions.join(' '),
+      autoConfigUrl: _scutilString(text, 'ProxyAutoConfigURLString'),
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Apply the proxy on macOS. All networksetup calls run in ONE
+/// shell invocation so macOS asks for admin authorization at most
+/// once per connect/disconnect.
+Future<bool> _macApplyProxy(
+    {required bool enable,
+    required String server,
+    required String override}) async {
+  try {
+    final service = await _macPrimaryService();
+    if (service == null) return false;
+    // Bypass list: the Windows "<local>" marker becomes "*.local";
+    // localhost + 127.0.0.1 are always bypassed (the core itself
+    // lives there), plus the user's own bypass domains.
+    final bypass = <String>{'127.0.0.1', 'localhost', '*.local'};
+    for (final d in override.split(RegExp(r'\s+'))) {
+      if (d.isEmpty) continue;
+      bypass.add(d == '<local>' ? '*.local' : d);
+    }
+    final cmds = <String>[];
+    if (enable) {
+      final parts = server.split(':');
+      final host = parts.isNotEmpty ? parts[0] : '';
+      final port = parts.length > 1 ? parts[1] : '';
+      if (host.isEmpty || port.isEmpty) return false;
+      cmds.add(
+          "networksetup -setwebproxy '$service' '$host' '$port'");
+      cmds.add(
+          "networksetup -setsecurewebproxy '$service' '$host' '$port'");
+    }
+    cmds.add(
+        "networksetup -setproxybypassdomains '$service' ${bypass.map((b) => "'$b'").join(' ')}");
+    cmds.add(
+        "networksetup -setwebproxystate '$service' ${enable ? 'on' : 'off'}");
+    cmds.add(
+        "networksetup -setsecurewebproxystate '$service' ${enable ? 'on' : 'off'}");
+    final res = await Process.run(
+      'sh',
+      ['-c', cmds.join(' && ')],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    ).timeout(const Duration(seconds: 30));
+    return res.exitCode == 0;
+  } catch (_) {
+    return false;
+  }
 }

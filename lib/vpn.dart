@@ -1,10 +1,12 @@
 // V2Ray core process manager + connection state machine.
 //
-// The core is the official v2ray.exe (v5.53.0), run as a subprocess
-// with a generated config.json — the same v4 JSON the Android app
-// builds (see backend.dart). geoip.dat / geosite.dat ship beside
-// v2ray.exe (they come in the official zip) and the core reads them
-// from its working directory.
+// The core is the official v2ray binary (v5.53.0), run as a
+// subprocess with a generated config.json — the same v4 JSON the
+// Android app builds (see backend.dart). geoip.dat / geosite.dat
+// ship beside the binary (they come in the official zip) and the
+// core reads them from its working directory. On Windows the binary
+// is v2ray.exe in <exeDir>/v2ray; on macOS it is v2ray in the app
+// bundle at Contents/Resources/v2ray/.
 //
 // Modes:
 //  - proxy (default, no admin): system proxy -> 127.0.0.1:10809.
@@ -36,6 +38,9 @@ import 'system.dart';
 import 'tun.dart';
 
 enum CoreState { stopped, starting, running, failed }
+
+/// v2ray binary name: `v2ray` on macOS, `v2ray.exe` on Windows.
+String get _v2rayBinName => Platform.isMacOS ? 'v2ray' : 'v2ray.exe';
 
 class VpnCore {
   final AppStore store;
@@ -86,19 +91,23 @@ class VpnCore {
 
   // -- resource locations -------------------------------------------
 
-  /// Directory holding v2ray.exe / geoip.dat / geosite.dat.
+  /// Directory holding the v2ray binary / geoip.dat / geosite.dat.
   /// In the installed/portable build CI copies the
-  /// official core zip into `<exeDir>/v2ray/`.
+  /// official core zip into `<exeDir>/v2ray/` (Windows) or into the
+  /// app bundle at `Contents/Resources/v2ray/` (macOS).
   Future<Directory?> v2rayDir() async {
     final exe = Platform.resolvedExecutable;
     final exeDir = File(exe).parent;
-    final candidates = [
-      Directory('${exeDir.path}\\v2ray'),
-      Directory('${Directory.current.path}\\v2ray'),
-      Directory('${exeDir.path}\\resources\\v2ray'),
+    final sep = Platform.pathSeparator;
+    final candidates = <Directory>[
+      if (Platform.isMacOS)
+        Directory('${exeDir.parent.path}${sep}Resources${sep}v2ray'),
+      Directory('${exeDir.path}${sep}v2ray'),
+      Directory('${Directory.current.path}${sep}v2ray'),
+      Directory('${exeDir.path}${sep}resources${sep}v2ray'),
     ];
     for (final d in candidates) {
-      if (await File('${d.path}\\v2ray.exe').exists()) return d;
+      if (await File('${d.path}$sep$_v2rayBinName').exists()) return d;
     }
     return null;
   }
@@ -126,19 +135,20 @@ class VpnCore {
     final dir = await v2rayDir();
     if (dir == null) {
       state = CoreState.failed;
-      error = 'v2ray core files not found (v2ray.exe missing)';
+      error = 'v2ray core files not found ($_v2rayBinName missing)';
       return false;
     }
     final support = await _supportDir();
-    final configPath = '${support.path}\\v2ray-config.json';
-    _logPath = '${support.path}\\v2ray.log';
-    _diagLogPath = '${support.path}\\app.log';
+    final sep = Platform.pathSeparator;
+    final configPath = '${support.path}${sep}v2ray-config.json';
+    _logPath = '${support.path}${sep}v2ray.log';
+    _diagLogPath = '${support.path}${sep}app.log';
     final config = V2RayConfig.build(server, dnsServers,
         bypassDomains: bypassDomains);
     await File(configPath).writeAsString(config);
-    // A previous v2ray.exe can outlive the app (closed/killed while
+    // A previous v2ray binary can outlive the app (closed/killed while
     // connected) and keep holding 10808/10809/18080. Kill only the
-    // process holding OUR ports — never every v2ray.exe on the box.
+    // process holding OUR ports — never every v2ray process on the box.
     await _clearStaleCoreProcesses();
     // Fresh log per start (truncate).
     _logSink?.close();
@@ -146,14 +156,14 @@ class VpnCore {
 
     try {
       _process = await Process.start(
-        '${dir.path}\\v2ray.exe',
+        '${dir.path}$sep$_v2rayBinName',
         ['run', '-config', configPath, '-format', 'json'],
         workingDirectory: dir.path,
         runInShell: false,
       );
     } catch (e) {
       state = CoreState.failed;
-      error = 'could not start v2ray.exe: $e';
+      error = 'could not start $_v2rayBinName: $e';
       return false;
     }
     final proc = _process!;
@@ -204,6 +214,14 @@ class VpnCore {
     }
 
     // Bring the traffic path up.
+    if (mode == 'tun' && Platform.isMacOS) {
+      // TUN is Windows-only for v1 (wintun + tun2socks); the UI
+      // hides the option on macOS, this is the backstop.
+      await _killProcess();
+      state = CoreState.failed;
+      error = 'TUN mode is not available on macOS yet — use Proxy mode.';
+      return false;
+    }
     if (mode == 'tun') {
       final tun = TunManager(dir.path);
       final ok = await tun.start(
@@ -277,12 +295,14 @@ class VpnCore {
   }
 
   /// Kill any process currently LISTENING on our core ports
-  /// (10808/10809/18080) — a v2ray.exe left over from an earlier
+  /// (10808/10809/18080) — a v2ray binary left over from an earlier
   /// session (app closed/killed while connected). Scoped to the
   /// port holder only: PIDs come from Get-NetTCPConnection for
-  /// exactly these ports, and our own PID is never killed. Returns
-  /// true when the ports are free afterwards.
+  /// exactly these ports on Windows (`lsof` on macOS), and our own
+  /// PID is never killed. Returns true when the ports are free
+  /// afterwards.
   Future<bool> _clearStaleCoreProcesses() async {
+    if (Platform.isMacOS) return _clearStaleCoreProcessesMac();
     try {
       const ports = [kSocksPort, kHttpPort, kApiPort];
       final r = await runPowerShell(
@@ -322,11 +342,62 @@ class VpnCore {
     }
   }
 
+  /// macOS stale-core kill: PIDs listening on our core ports via
+  /// `lsof`, SIGKILLed (same port-holder-only rule as Windows).
+  Future<bool> _clearStaleCoreProcessesMac() async {
+    try {
+      const ports = [kSocksPort, kHttpPort, kApiPort];
+      final pids = <int>{};
+      for (final port in ports) {
+        try {
+          final res = await Process.run(
+            'lsof',
+            ['-nP', '-iTCP:$port', '-sTCP:LISTEN', '-t'],
+            stdoutEncoding: utf8,
+            stderrEncoding: utf8,
+          ).timeout(const Duration(seconds: 5));
+          if (res.exitCode != 0) continue;
+          for (final m in RegExp(r'\d+')
+              .allMatches(res.stdout as String? ?? '')) {
+            pids.add(int.tryParse(m.group(0)!) ?? -1);
+          }
+        } catch (_) {}
+      }
+      pids
+        ..remove(-1)
+        ..remove(pid);
+      if (pids.isEmpty) return true;
+      for (final p in pids) {
+        try {
+          await Process.run('kill', ['-9', '$p'])
+              .timeout(const Duration(seconds: 5));
+        } catch (_) {}
+      }
+      // Confirm the ports are actually free now (up to ~2s).
+      for (var i = 0; i < 10; i++) {
+        var busy = false;
+        for (final port in ports) {
+          try {
+            final s = await Socket.connect('127.0.0.1', port,
+                timeout: const Duration(milliseconds: 150));
+            s.destroy();
+            busy = true;
+          } catch (_) {}
+        }
+        if (!busy) return true;
+        await Future.delayed(const Duration(milliseconds: 200));
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool get isRunning => state == CoreState.running && _process != null;
 
   // -- stats via `v2ray api` ----------------------------------------
   // v2ray-core v5 removed the standalone v2ctl binary (PR #488);
-  // the `api` subcommand is built into v2ray.exe itself. In v5 the
+  // the `api` subcommand is built into the v2ray binary itself. In v5 the
   // stats call is `v2ray api stats --server=127.0.0.1:18080 -json
   // <pattern>` (v5.53 main/commands/all/api/stats.go) — the old
   // v4-style `api StatsService.QueryStats 'pattern: ...'` subcommand
@@ -348,9 +419,9 @@ class VpnCore {
       _noteStatsFailure('no v2ray dir');
       return null;
     }
-    final v2ray = File('${dir.path}\\v2ray.exe');
+    final v2ray = File('${dir.path}${Platform.pathSeparator}$_v2rayBinName');
     if (!await v2ray.exists()) {
-      _noteStatsFailure('v2ray.exe missing');
+      _noteStatsFailure('$_v2rayBinName missing');
       return null;
     }
     try {
