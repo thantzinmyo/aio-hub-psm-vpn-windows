@@ -1,6 +1,6 @@
 # AIO HUB PSM VPN — Windows
 
-Windows desktop app for AIO HUB PSM VPN (test build v1.0.0).
+Windows desktop app for AIO HUB PSM VPN (v1.1.0).
 
 Flutter (Dart) + official V2Ray core (`v2ray.exe` run as a subprocess).
 The core, `wintun.dll` and `tun2socks.exe` are downloaded from their

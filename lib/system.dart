@@ -156,8 +156,7 @@ class AppStore {
     if (_loaded) return;
     try {
       final dir = await getApplicationSupportDirectory();
-      _filePath =
-          '${dir.path}${Platform.pathSeparator}aiohub_settings.json';
+      _filePath = '${dir.path}${Platform.pathSeparator}aiohub_settings.json';
       final f = File(_filePath!);
       if (await f.exists()) {
         final text = await f.readAsString();
@@ -203,6 +202,37 @@ class AppStore {
   bool get killSwitch => _get<bool>('killSwitch', false);
   Future<void> setKillSwitch(bool v) => _set('killSwitch', v);
 
+  /// Ads Blocker (Premium, default OFF — Android v1.7.0 parity).
+  bool get adsBlocker => _get<bool>('adsBlocker', false);
+  Future<void> setAdsBlocker(bool v) => _set('adsBlocker', v);
+
+  // -- Ads Blocker list auto-update bookkeeping --
+  // Version/entries of the list currently on disk ('' / 0 when only
+  // the bundled fallback exists), and last-check timestamps (ms
+  // since epoch, 0 = never) so the big geosite file downloads at
+  // most weekly and the small supplement at most daily.
+  String get adsListVersion => _get<String>('adsListVersion', '');
+  int get adsListEntries => _get<int>('adsListEntries', 0);
+  int get adsGeositeLastCheck => _get<int>('adsGeositeLastCheck', 0);
+  int get adsSupplementLastCheck => _get<int>('adsSupplementLastCheck', 0);
+
+  Future<void> setAdsListMeta({
+    required String version,
+    required int entries,
+    int? geositeLastCheck,
+    int? supplementLastCheck,
+  }) async {
+    _data['adsListVersion'] = version;
+    _data['adsListEntries'] = entries;
+    if (geositeLastCheck != null) {
+      _data['adsGeositeLastCheck'] = geositeLastCheck;
+    }
+    if (supplementLastCheck != null) {
+      _data['adsSupplementLastCheck'] = supplementLastCheck;
+    }
+    await _save();
+  }
+
   String get customDns => _get<String>('customDns', '');
   Future<void> setCustomDns(String v) => _set('customDns', v);
 
@@ -213,12 +243,10 @@ class AppStore {
     return [];
   }
 
-  Future<void> setBypassDomains(List<String> v) =>
-      _set('bypassDomains', v);
+  Future<void> setBypassDomains(List<String> v) => _set('bypassDomains', v);
 
   String get selectedServerName => _get<String>('selectedServerName', '');
-  Future<void> setSelectedServerName(String v) =>
-      _set('selectedServerName', v);
+  Future<void> setSelectedServerName(String v) => _set('selectedServerName', v);
 
   String get mode => _get<String>('mode', 'proxy'); // proxy | tun
   Future<void> setMode(String v) => _set('mode', v);
@@ -352,8 +380,7 @@ class AppStore {
     return v is Map<String, dynamic> ? v : null;
   }
 
-  Future<void> setSavedProxy(Map<String, dynamic>? v) =>
-      _set('savedProxy', v);
+  Future<void> setSavedProxy(Map<String, dynamic>? v) => _set('savedProxy', v);
 }
 
 // ------------------------------------------------------------------
@@ -395,8 +422,10 @@ Future<String> getOrCreateDeviceId(AppStore store) async {
     // Fallback: stored random ID (same shape as Android's fallback).
     final rnd = DateTime.now().microsecondsSinceEpoch.toRadixString(16) +
         (100000 + DateTime.now().millisecond).toString();
-    final hex =
-        rnd.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase().padRight(20, '0');
+    final hex = rnd
+        .replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
+        .toUpperCase()
+        .padRight(20, '0');
     id = 'AIO-${hex.substring(0, 20)}';
   }
   await store.setDeviceId(id);
@@ -470,8 +499,7 @@ Future<bool> _applyProxy(
     required String server,
     required String override}) async {
   if (Platform.isMacOS) {
-    return _macApplyProxy(
-        enable: enable, server: server, override: override);
+    return _macApplyProxy(enable: enable, server: server, override: override);
   }
   final escServer = server.replaceAll("'", "''");
   final escOverride = override.replaceAll("'", "''");
@@ -557,9 +585,9 @@ Future<String?> _macPrimaryService() async {
     // "(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)"
     // Disabled services carry a trailing " *".
     String? firstEnabled;
-    for (final m in RegExp(
-            r'\(\d+\)\s*(.+)\n\(Hardware Port: [^,]+, Device: (\S+)\)')
-        .allMatches(text)) {
+    for (final m
+        in RegExp(r'\(\d+\)\s*(.+)\n\(Hardware Port: [^,]+, Device: (\S+)\)')
+            .allMatches(text)) {
       final name = (m.group(1) ?? '').trim();
       final disabled = name.endsWith('*');
       final clean = name.replaceAll(RegExp(r'\s*\*$'), '');
@@ -574,8 +602,7 @@ Future<String?> _macPrimaryService() async {
 }
 
 int? _scutilInt(String text, String key) {
-  final m =
-      RegExp('$key\\s*:\\s*(\\d+)').firstMatch(text);
+  final m = RegExp('$key\\s*:\\s*(\\d+)').firstMatch(text);
   return m == null ? null : int.tryParse(m.group(1)!);
 }
 
@@ -599,17 +626,14 @@ Future<ProxySettings?> _macCurrentProxy() async {
     final httpOn = _scutilInt(text, 'HTTPEnable') == 1;
     final host = _scutilString(text, 'HTTPProxy');
     final port = _scutilInt(text, 'HTTPPort');
-    final server =
-        host.isEmpty ? '' : (port != null ? '$host:$port' : host);
+    final server = host.isEmpty ? '' : (port != null ? '$host:$port' : host);
     // ExceptionsList is an array printed one entry per line
     // ("  0 : *.local"). Join with spaces (same shape as Windows).
     final exceptions = <String>[];
     final excBlock =
-        RegExp(r'ExceptionsList\s*:\s*<array>\s*\{([^}]*)\}')
-            .firstMatch(text);
+        RegExp(r'ExceptionsList\s*:\s*<array>\s*\{([^}]*)\}').firstMatch(text);
     if (excBlock != null) {
-      for (final m
-          in RegExp(r':\s*(\S+)').allMatches(excBlock.group(1)!)) {
+      for (final m in RegExp(r':\s*(\S+)').allMatches(excBlock.group(1)!)) {
         exceptions.add(m.group(1)!);
       }
     }
@@ -648,10 +672,8 @@ Future<bool> _macApplyProxy(
       final host = parts.isNotEmpty ? parts[0] : '';
       final port = parts.length > 1 ? parts[1] : '';
       if (host.isEmpty || port.isEmpty) return false;
-      cmds.add(
-          "networksetup -setwebproxy '$service' '$host' '$port'");
-      cmds.add(
-          "networksetup -setsecurewebproxy '$service' '$host' '$port'");
+      cmds.add("networksetup -setwebproxy '$service' '$host' '$port'");
+      cmds.add("networksetup -setsecurewebproxy '$service' '$host' '$port'");
     }
     cmds.add(
         "networksetup -setproxybypassdomains '$service' ${bypass.map((b) => "'$b'").join(' ')}");

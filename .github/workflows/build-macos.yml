@@ -53,6 +53,31 @@ jobs:
           # relocatable; the executable name inside stays the same).
           mv "$APP" 'build/macos/Build/Products/Release/AIO HUB PSM VPN.app'
 
+      - name: Stage Ads Blocker geosite.dat from backend
+        # Same as Windows: the official core zip's geosite.dat has
+        # only a small category-ads-all subset, so stage the backend list (SHA-256
+        # verified) as the bundled fallback. Shared lib/ carries
+        # the Ads Blocker on macOS too.
+        run: |
+          BASE='https://pzpzzxzwrequtmetzvph.supabase.co/functions/v1/vpn-api'
+          APP='build/macos/Build/Products/Release/AIO HUB PSM VPN.app'
+          V2DIR="$APP/Contents/Resources/v2ray"
+          curl -fsSL --retry 3 -o ads-meta-raw.json "$BASE/v1/ads-list"
+          GEO_NAME=$(python3 -c "import json;print(json.load(open('ads-meta-raw.json'))['files']['geosite.dat']['name'])")
+          GEO_SHA=$(python3 -c "import json;print(json.load(open('ads-meta-raw.json'))['files']['geosite.dat']['sha256'])")
+          GEO_RAW_SHA=$(python3 -c "import json;print(json.load(open('ads-meta-raw.json'))['files']['geosite.dat']['raw_sha256'])")
+          SUPP_NAME=$(python3 -c "import json;print(json.load(open('ads-meta-raw.json'))['files']['supplement.json']['name'])")
+          SUPP_SHA=$(python3 -c "import json;print(json.load(open('ads-meta-raw.json'))['files']['supplement.json']['sha256'])")
+          curl -fsSL --retry 3 -o geosite.dat.gz "$BASE/v1/ads-list/file/$GEO_NAME"
+          echo "$GEO_SHA  geosite.dat.gz" | shasum -a 256 -c -
+          gzip -dc geosite.dat.gz > "$V2DIR/geosite.dat"
+          echo "$GEO_RAW_SHA  $V2DIR/geosite.dat" | shasum -a 256 -c -
+          grep -aq 'CATEGORY-ADS-ALL' "$V2DIR/geosite.dat" || { echo 'backend geosite lacks category-ads-all'; exit 1; }
+          curl -fsSL --retry 3 -o "$V2DIR/supplement.json" "$BASE/v1/ads-list/file/$SUPP_NAME"
+          echo "$SUPP_SHA  $V2DIR/supplement.json" | shasum -a 256 -c -
+          python3 -c "import json; m=json.load(open('ads-meta-raw.json')); json.dump({'version':m['version'],'ads_entries':m['upstream']['ads_entries']}, open('$V2DIR/ads-meta.json','w'))"
+          ls -l "$V2DIR"
+
       - name: Verify bundle
         run: |
           APP='build/macos/Build/Products/Release/AIO HUB PSM VPN.app'

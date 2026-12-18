@@ -18,12 +18,17 @@ import 'dart:io';
 
 const String kBackendBaseUrl =
     'https://pzpzzxzwrequtmetzvph.supabase.co/functions/v1/vpn-api';
+
 /// Per-platform user agent so backend logs distinguish the
 /// platforms (Windows reports Windows, macOS reports macOS).
-final String kUserAgent = Platform.isMacOS
-    ? 'AIOHUBPSM/1.0 (macOS)'
-    : 'AIOHUBPSM/1.0 (Windows)';
+final String kUserAgent =
+    Platform.isMacOS ? 'AIOHUBPSM/1.0 (macOS)' : 'AIOHUBPSM/1.0 (Windows)';
 const int kFreeDailyLimitSeconds = 7200;
+
+/// App version (keep in sync with pubspec.yaml). The in-app update
+/// check compares the manifest versionCode against this.
+const String kAppVersionName = '1.1.0';
+const int kAppVersionCode = 3;
 const int kSocksPort = 10808;
 const int kHttpPort = 10809;
 const int kApiPort = 18080;
@@ -90,8 +95,8 @@ class StatusInfo {
             : j['expires_at'] as String?,
         daysLeft: (j['days_left'] as num?)?.toInt() ?? 0,
         freeUsedSeconds: (j['free_used_seconds'] as num?)?.toInt() ?? 0,
-        freeRemainingSeconds:
-            (j['free_remaining_seconds'] as num?)?.toInt() ?? kFreeDailyLimitSeconds,
+        freeRemainingSeconds: (j['free_remaining_seconds'] as num?)?.toInt() ??
+            kFreeDailyLimitSeconds,
       );
 }
 
@@ -131,9 +136,7 @@ class UpdateInfo {
         versionName: (j['versionName'] ?? '').toString(),
         downloadUrl: (j['apkUrl'] ?? j['downloadUrl'] ?? '').toString(),
         forceUpdate: j['forceUpdate'] == true,
-        notes: ((j['notes'] as List?) ?? [])
-            .map((e) => e.toString())
-            .toList(),
+        notes: ((j['notes'] as List?) ?? []).map((e) => e.toString()).toList(),
         sha256: (j['sha256'] ?? '').toString(),
       );
 }
@@ -212,8 +215,8 @@ class ApiClient {
     final list = (j['servers'] as List?) ?? [];
     final servers = list
         .whereType<Map>()
-        .map((e) => ServerInfo.fromJson(
-            e.map((k, v) => MapEntry(k.toString(), v))))
+        .map((e) =>
+            ServerInfo.fromJson(e.map((k, v) => MapEntry(k.toString(), v))))
         .toList();
     return servers;
   }
@@ -227,8 +230,8 @@ class ApiClient {
   }
 
   static Future<RedeemResult> redeem(String code, String deviceId) async {
-    final j = await _postJson(
-        '/v1/redeem', {'code': code, 'device_id': deviceId});
+    final j =
+        await _postJson('/v1/redeem', {'code': code, 'device_id': deviceId});
     if (j == null) {
       return const RedeemResult(
           ok: false, daysLeft: 0, expiresAt: null, message: 'network');
@@ -558,8 +561,7 @@ class LinkParser {
         // asks for a flow with security=none is contradictory and
         // the core rejects the config at startup.
         final flow = (p['flow'] ?? '').toLowerCase();
-        if (flow.isNotEmpty &&
-            (p['security'] ?? '').toLowerCase() == 'none') {
+        if (flow.isNotEmpty && (p['security'] ?? '').toLowerCase() == 'none') {
           return true;
         }
         return false;
@@ -572,7 +574,8 @@ class LinkParser {
             .contains((j['net'] ?? 'tcp').toString().toLowerCase());
       }
       if (raw.startsWith('hysteria2://') || raw.startsWith('hy2://')) {
-        final uri = Uri.parse('hysteria2://${raw.substring(raw.indexOf('://') + 3)}');
+        final uri =
+            Uri.parse('hysteria2://${raw.substring(raw.indexOf('://') + 3)}');
         return _queryParams(uri.query)['obfs']?.toLowerCase() == 'salamander';
       }
     } catch (_) {
@@ -690,9 +693,12 @@ class LinkParser {
       final portStr = hostport.contains(':')
           ? hostport
               .substring(hostport.indexOf(':') + 1)
-              .split('/').first
-              .split('?').first
-              .split('#').first
+              .split('/')
+              .first
+              .split('?')
+              .first
+              .split('#')
+              .first
           : '0';
       final port = int.tryParse(portStr) ?? 0;
       if (host.isEmpty || port == 0) return null;
@@ -731,7 +737,8 @@ class LinkParser {
         port: uri.hasPort ? uri.port : 443,
         password: password,
         sni: (p['sni'] ?? '').isNotEmpty ? p['sni']! : uri.host,
-        insecure: _paramBool(p, ['insecure', 'allow_insecure', 'allowInsecure']),
+        insecure:
+            _paramBool(p, ['insecure', 'allow_insecure', 'allowInsecure']),
         pinSha256: p['pinSHA256'] ?? '',
         upMbps: int.tryParse(p['upmbps'] ?? '') ?? 0,
         downMbps: int.tryParse(p['downmbps'] ?? '') ?? 0,
@@ -804,7 +811,8 @@ class LinkParser {
     }
     if (raw.startsWith('http://')) proto = 'HTTP';
     // Fragment (#name) when the link carries one.
-    final frag = raw.contains('#') ? Uri.decodeComponent(raw.split('#').last) : '';
+    final frag =
+        raw.contains('#') ? Uri.decodeComponent(raw.split('#').last) : '';
     if (frag.isNotEmpty) return frag;
     final parsed = parse(raw);
     if (parsed != null) return '${parsed.address} · $proto';
@@ -823,7 +831,10 @@ class LinkParser {
 
 class V2RayConfig {
   static String build(ParsedServer server, List<String> dnsServers,
-      {List<String> bypassDomains = const []}) {
+      {List<String> bypassDomains = const [],
+      bool adsBlocker = false,
+      List<String> adsAllowDomains = const [],
+      List<String> adsBlockDomains = const []}) {
     final outbound = _outbound(server);
     final rules = <Map<String, dynamic>>[];
     // The v2ray API (StatsService) needs its own routing rule:
@@ -833,6 +844,41 @@ class V2RayConfig {
       'inboundTag': ['api'],
       'outboundTag': 'api',
     });
+    // Ads Blocker (Premium, Android v1.7.0 parity). Rule order:
+    // allowlist -> proxy FIRST (video-site detector/player domains
+    // must never be blocked), then the supplement block list, then
+    // the big geosite category, then the normal bypass/private/
+    // proxy rules below. When OFF none of these rules (and no
+    // sniffing) are emitted — the config is byte-equivalent to
+    // the pre-Ads-Blocker builder.
+    if (adsBlocker) {
+      List<String> domainRules(List<String> domains) => domains
+          .map((d) => d.trim().toLowerCase())
+          .where((d) => d.isNotEmpty)
+          .map((d) => d.startsWith('domain:') ? d : 'domain:$d')
+          .toList();
+      final allow = domainRules(adsAllowDomains);
+      if (allow.isNotEmpty) {
+        rules.add({
+          'type': 'field',
+          'domain': allow,
+          'outboundTag': 'proxy',
+        });
+      }
+      final block = domainRules(adsBlockDomains);
+      if (block.isNotEmpty) {
+        rules.add({
+          'type': 'field',
+          'domain': block,
+          'outboundTag': 'block',
+        });
+      }
+      rules.add({
+        'type': 'field',
+        'domain': ['geosite:category-ads-all'],
+        'outboundTag': 'block',
+      });
+    }
     // Split-tunnel bypass: these domains / IPs go direct.
     if (bypassDomains.isNotEmpty) {
       rules.add({
@@ -879,12 +925,25 @@ class V2RayConfig {
           'protocol': 'socks',
           'settings': {'auth': 'noauth', 'udp': true},
           'tag': 'socks-in',
+          // Sniffing lets the router see the real domain behind
+          // an IP connection (TLS SNI / HTTP Host / QUIC) so the
+          // Ads Blocker rules can match. Ads Blocker only.
+          if (adsBlocker)
+            'sniffing': {
+              'enabled': true,
+              'destOverride': ['http', 'tls', 'quic'],
+            },
         },
         {
           'port': kHttpPort,
           'protocol': 'http',
           'settings': {},
           'tag': 'http-in',
+          if (adsBlocker)
+            'sniffing': {
+              'enabled': true,
+              'destOverride': ['http', 'tls', 'quic'],
+            },
         },
         {
           // v2ray API (gRPC) for `v2ray api` stats queries.
@@ -979,9 +1038,7 @@ class V2RayConfig {
         'streamSettings': _streamSettings(
           network: network,
           security: s.tls ? 'tls' : 'none',
-          tls: s.tls
-              ? _tlsSettings(s.host.isEmpty ? s.address : s.host)
-              : null,
+          tls: s.tls ? _tlsSettings(s.host.isEmpty ? s.address : s.host) : null,
           wsHost: s.host.isEmpty ? s.address : s.host,
           wsPath: s.path,
         ),
@@ -1142,8 +1199,7 @@ class V2RayConfig {
 // Android's PingTester (no ICMP / raw socket needed).
 // ------------------------------------------------------------------
 
-Future<int> pingTcp(String address, int port,
-    {int timeoutMs = 3000}) async {
+Future<int> pingTcp(String address, int port, {int timeoutMs = 3000}) async {
   if (address.isEmpty || port <= 0) return -1;
   final sw = Stopwatch()..start();
   try {

@@ -2,7 +2,7 @@
 //
 // Flutter desktop app. The VPN itself is the official v2ray.exe
 // run as a subprocess (see vpn.dart); this UI mirrors the Android
-// app's Home / Servers / Redeem / Settings layout in gold + black.
+// app's Home / Redeem / Info / Settings layout in gold + black.
 
 import 'dart:async';
 import 'dart:io';
@@ -122,8 +122,7 @@ Future<void> _rebuildTrayMenu() async {
       ),
       MenuItem(
         key: 'toggle',
-        label: S.get(
-            appState.store.language,
+        label: S.get(appState.store.language,
             connected ? 'tray_disconnect' : 'tray_connect'),
         onClick: (_) async {
           if (connected) {
@@ -194,8 +193,7 @@ class _AioAppState extends State<AioApp> with WindowListener {
 
   void _scheduleGeometrySave() {
     _geomTimer?.cancel();
-    _geomTimer =
-        Timer(const Duration(milliseconds: 500), saveWindowGeometry);
+    _geomTimer = Timer(const Duration(milliseconds: 500), saveWindowGeometry);
   }
 
   @override
@@ -253,7 +251,7 @@ class _AioAppState extends State<AioApp> with WindowListener {
             ElevatedButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
-                setState(() => _tab = 2);
+                setState(() => _tab = 1);
               },
               child: Text(S.get(lang, 'tab_redeem')),
             ),
@@ -270,9 +268,7 @@ class _AioAppState extends State<AioApp> with WindowListener {
         builder: (ctx) => AlertDialog(
           title: Text(
               '${S.get(lang, 'update_available')} — ${update.versionName}'),
-          content: Text(update.notes.isEmpty
-              ? ''
-              : update.notes.join('\n')),
+          content: Text(update.notes.isEmpty ? '' : update.notes.join('\n')),
           actions: [
             TextButton(
               onPressed: () {
@@ -309,10 +305,10 @@ class _AioAppState extends State<AioApp> with WindowListener {
             body: IndexedStack(
               index: _tab,
               children: [
-                HomeScreen(onGoServers: () => setState(() => _tab = 1)),
-                ServersScreen(onPick: () => setState(() => _tab = 0)),
+                HomeScreen(onGoRedeem: () => setState(() => _tab = 1)),
                 const RedeemScreen(),
-                const SettingsScreen(),
+                InfoScreen(onGoRedeem: () => setState(() => _tab = 1)),
+                SettingsScreen(onGoRedeem: () => setState(() => _tab = 1)),
               ],
             ),
             bottomNavigationBar: BottomNavigationBar(
@@ -324,11 +320,11 @@ class _AioAppState extends State<AioApp> with WindowListener {
                     icon: const Icon(Icons.home),
                     label: S.get(lang, 'tab_home')),
                 BottomNavigationBarItem(
-                    icon: const Icon(Icons.dns),
-                    label: S.get(lang, 'tab_servers')),
-                BottomNavigationBarItem(
                     icon: const Icon(Icons.card_giftcard),
                     label: S.get(lang, 'tab_redeem')),
+                BottomNavigationBarItem(
+                    icon: const Icon(Icons.info),
+                    label: S.get(lang, 'tab_info')),
                 BottomNavigationBarItem(
                     icon: const Icon(Icons.settings),
                     label: S.get(lang, 'tab_settings')),

@@ -8,8 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('My Servers section comes before the feed list',
-      (tester) async {
+  testWidgets('My Servers section comes before the feed list', (tester) async {
     // NOTE: do NOT call store.load() here — getApplicationSupportDirectory()
     // never completes inside flutter_tester on this box (bisected:
     // the test hung at load() with no timeout). AppStore works
@@ -39,11 +38,11 @@ void main() {
 
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme('dark', 'gold'),
-      home: Scaffold(body: ServersScreen(onPick: () {})),
+      home: Scaffold(body: SingleChildScrollView(child: ServersSection())),
     ));
     await tester.pump();
 
-    // 'Servers' appears twice (AppBar title + section header).
+    // 'Servers' appears twice (section title + Servers header).
     expect(find.text('Servers'), findsNWidgets(2));
     final myServersTop = tester.getTopLeft(find.text('My servers')).dy;
     final customTop = tester.getTopLeft(find.text('My Key')).dy;

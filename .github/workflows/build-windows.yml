@@ -77,6 +77,54 @@ jobs:
           Get-ChildItem $v2dir | ForEach-Object { Write-Host "$($_.Name) $($_.Length) bytes" }
           if (-not (Test-Path "$release/aio_hub_psm_vpn.exe")) { throw 'missing aio_hub_psm_vpn.exe' }
 
+      - name: Stage Ads Blocker geosite.dat from backend
+        # The official v2ray-core zip's geosite.dat (2.27 MB)
+        # carries only a small category-ads-all subset, not the
+        # backend's 216k-entry list the Android app uses.
+        # Stage the backend list (Loyalsoldier geosite, ~11.8 MB)
+        # as the bundled fallback instead, SHA-256 verified both
+        # gzipped and raw. Fail the build rather than ship a
+        # broken Ads Blocker if the backend cannot be reached.
+        shell: pwsh
+        run: |
+          $base = 'https://pzpzzxzwrequtmetzvph.supabase.co/functions/v1/vpn-api'
+          $meta = $null
+          foreach ($try in 1..3) {
+            try {
+              $meta = Invoke-RestMethod -Uri "$base/v1/ads-list" -TimeoutSec 30
+              break
+            } catch {
+              Write-Host "ads-list metadata try $try failed: $_"
+              Start-Sleep -Seconds 5
+            }
+          }
+          if (-not $meta -or -not $meta.ok) { throw 'ads-list metadata unavailable' }
+          $geo = $meta.files.'geosite.dat'
+          $supp = $meta.files.'supplement.json'
+          if (-not $geo -or -not $supp) { throw 'ads-list metadata missing files' }
+          Invoke-WebRequest -Uri "$base/v1/ads-list/file/$($geo.name)" -OutFile geosite.dat.gz
+          $gzHash = (Get-FileHash geosite.dat.gz -Algorithm SHA256).Hash.ToLower()
+          if ($gzHash -ne $geo.sha256) { throw "geosite gz sha256 mismatch: $gzHash" }
+          $in = [System.IO.File]::OpenRead((Resolve-Path geosite.dat.gz))
+          $gzStream = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+          $out = [System.IO.File]::Create((Join-Path (Get-Location) 'geosite-backend.dat'))
+          $gzStream.CopyTo($out)
+          $out.Close(); $gzStream.Close(); $in.Close()
+          $rawHash = (Get-FileHash geosite-backend.dat -Algorithm SHA256).Hash.ToLower()
+          if ($rawHash -ne $geo.raw_sha256) { throw "geosite raw sha256 mismatch: $rawHash" }
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path geosite-backend.dat))
+          $text = [System.Text.Encoding]::Latin1.GetString($bytes)
+          if (-not $text.Contains('CATEGORY-ADS-ALL')) { throw 'backend geosite lacks category-ads-all' }
+          $v2dir = 'build/windows/x64/runner/Release/v2ray'
+          Copy-Item geosite-backend.dat -Destination (Join-Path $v2dir 'geosite.dat') -Force
+          Invoke-WebRequest -Uri "$base/v1/ads-list/file/$($supp.name)" -OutFile (Join-Path $v2dir 'supplement.json')
+          $suppHash = (Get-FileHash (Join-Path $v2dir 'supplement.json') -Algorithm SHA256).Hash.ToLower()
+          if ($suppHash -ne $supp.sha256) { throw "supplement sha256 mismatch: $suppHash" }
+          @{ version = $meta.version; ads_entries = $meta.upstream.ads_entries } |
+            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $v2dir 'ads-meta.json')
+          Get-ChildItem $v2dir | ForEach-Object { Write-Host "$($_.Name) $($_.Length) bytes" }
+          Write-Host "Ads list $($meta.version), $($meta.upstream.ads_entries) entries"
+
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
@@ -88,25 +136,25 @@ jobs:
       - name: Zip portable build
         shell: pwsh
         run: |
-          Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath 'aio-hub-psm-vpn-windows-1.0.1-portable.zip'
+          Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath 'aio-hub-psm-vpn-windows-1.1.0-portable.zip'
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: aio-hub-psm-vpn-windows-1.0.1-installer
-          path: installer-output/aio-hub-psm-vpn-windows-1.0.1-setup.exe
+          name: aio-hub-psm-vpn-windows-1.1.0-installer
+          path: installer-output/aio-hub-psm-vpn-windows-1.1.0-setup.exe
           if-no-files-found: error
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
         with:
-          name: aio-hub-psm-vpn-windows-1.0.1-portable
-          path: aio-hub-psm-vpn-windows-1.0.1-portable.zip
+          name: aio-hub-psm-vpn-windows-1.1.0-portable
+          path: aio-hub-psm-vpn-windows-1.1.0-portable.zip
           if-no-files-found: error
 
       - name: Upload unpacked Release folder
         uses: actions/upload-artifact@v4
         with:
-          name: aio-hub-psm-vpn-windows-1.0.1-release-folder
+          name: aio-hub-psm-vpn-windows-1.1.0-release-folder
           path: build/windows/x64/runner/Release
           if-no-files-found: error

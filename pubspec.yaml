@@ -3,7 +3,7 @@ description: "AIO HUB PSM VPN for Windows and macOS — V2Ray core, system proxy
 # Prevent accidental publishing to pub.dev.
 publish_to: 'none'
 
-version: 1.0.1+2
+version: 1.1.0+3
 
 environment:
   sdk: ^3.5.0
@@ -22,6 +22,8 @@ dependencies:
   screen_retriever: ^0.2.0
   # App support directory for settings / logs.
   path_provider: ^2.1.5
+  # SHA-256 verification for Ads Blocker list downloads.
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:

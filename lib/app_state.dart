@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'ads_list.dart';
 import 'backend.dart';
 import 'system.dart';
 import 'vpn.dart';
@@ -21,9 +22,11 @@ class AppState extends ChangeNotifier {
   final AppStore store;
   final String deviceId;
   final VpnCore core;
+  final AdsListManager adsList;
 
   AppState({required this.store, required this.deviceId})
-      : core = VpnCore(store) {
+      : core = VpnCore(store),
+        adsList = AdsListManager(store) {
     core.onUnexpectedExit = _handleUnexpectedExit;
   }
 
@@ -32,6 +35,15 @@ class AppState extends ChangeNotifier {
   bool serversLoading = false;
   String serversError = '';
   bool isPremium = false;
+
+  /// Premium-only features are enforced at connect/use time, not
+  /// just in the UI: a stored ON switch does nothing for a free
+  /// (or expired-Premium) device. Cached premium status is used
+  /// offline, same as the rest of the app.
+  bool get effectiveKillSwitch => store.killSwitch && isPremium;
+  bool get effectiveAdsBlocker => store.adsBlocker && isPremium;
+  bool get effectiveAutoConnect => store.autoConnect && isPremium;
+
   int premiumDaysLeft = 0;
   String? premiumExpiresAt;
 
@@ -61,8 +73,8 @@ class AppState extends ChangeNotifier {
   int totalUp = 0;
   int freeUsedSeconds = 0; // local counter, merged with server truth
 
-  int freeRemainingSeconds() =>
-      (kFreeDailyLimitSeconds - freeUsedSeconds).clamp(0, kFreeDailyLimitSeconds);
+  int freeRemainingSeconds() => (kFreeDailyLimitSeconds - freeUsedSeconds)
+      .clamp(0, kFreeDailyLimitSeconds);
 
   // -- ping / favorites ----------------------------------------------
   Map<String, int> pingMs = {};
@@ -112,11 +124,19 @@ class AppState extends ChangeNotifier {
     if (store.freeDate == today) {
       freeUsedSeconds = store.freeUsedSeconds;
     }
+    await adsList.loadCached(bundledDir: await core.v2rayDir());
     await refreshStatus();
     await refreshServers();
     await checkForUpdate();
+    // Ads Blocker list auto-update check on app start (only when
+    // the feature is actually on; supplement daily / geosite
+    // weekly gating lives in AdsListManager). Fire-and-forget:
+    // never blocks startup or connecting.
+    if (effectiveAdsBlocker) {
+      unawaited(adsList.checkForUpdate().then((_) => notifyListeners()));
+    }
     // Auto-connect (user-chosen switch, premium only, like Android).
-    if (store.autoConnect && isPremium && selectedServerName.isNotEmpty) {
+    if (effectiveAutoConnect && selectedServerName.isNotEmpty) {
       final s = selectedServer();
       if (s != null) {
         await connect(s);
@@ -153,8 +173,7 @@ class AppState extends ChangeNotifier {
     final today = _todayDate();
     if (store.freeDate != today) {
       freeUsedSeconds = 0;
-      await store.setFreeUsage(
-          date: today, usedSeconds: 0, reportedSeconds: 0);
+      await store.setFreeUsage(date: today, usedSeconds: 0, reportedSeconds: 0);
     }
     freeUsedSeconds = max(freeUsedSeconds, st.freeUsedSeconds);
     await store.setFreeUsage(
@@ -167,9 +186,8 @@ class AppState extends ChangeNotifier {
   // -- selection ------------------------------------------------------
 
   ServerInfo? selectedServer() {
-    final custom = customServers
-        .where((c) => c.name == selectedServerName)
-        .firstOrNull;
+    final custom =
+        customServers.where((c) => c.name == selectedServerName).firstOrNull;
     if (custom != null) {
       return ServerInfo(
         name: custom.name,
@@ -180,8 +198,7 @@ class AppState extends ChangeNotifier {
         link: custom.link,
       );
     }
-    final feed =
-        servers.where((s) => s.name == selectedServerName).firstOrNull;
+    final feed = servers.where((s) => s.name == selectedServerName).firstOrNull;
     if (feed != null) return feed;
     return servers.where((s) => s.free).firstOrNull;
   }
@@ -190,9 +207,8 @@ class AppState extends ChangeNotifier {
   /// Null when nothing was picked (Home shows no server while
   /// disconnected — Alexander's rule).
   ServerInfo? selectedServerForDisplay() {
-    final custom = customServers
-        .where((c) => c.name == selectedServerName)
-        .firstOrNull;
+    final custom =
+        customServers.where((c) => c.name == selectedServerName).firstOrNull;
     if (custom != null) {
       return ServerInfo(
         name: custom.name,
@@ -257,6 +273,8 @@ class AppState extends ChangeNotifier {
       dnsServers: dns,
       bypassDomains: store.bypassDomains,
       mode: store.mode,
+      adsBlocker: effectiveAdsBlocker,
+      adsList: adsList,
     );
     if (!ok) {
       connState = ConnState.disconnected;
@@ -285,8 +303,8 @@ class AppState extends ChangeNotifier {
     _freeTimer =
         Timer.periodic(const Duration(seconds: 60), (_) => _freeTick());
     _persistTimer?.cancel();
-    _persistTimer = Timer.periodic(
-        const Duration(seconds: 30), (_) => _persistUsage());
+    _persistTimer =
+        Timer.periodic(const Duration(seconds: 30), (_) => _persistUsage());
     notifyListeners();
   }
 
@@ -316,7 +334,7 @@ class AppState extends ChangeNotifier {
   void _handleUnexpectedExit() {
     // The core died while it should be running.
     ApiClient.useLocalProxy = false;
-    if (store.killSwitch) {
+    if (effectiveKillSwitch) {
       // Kill Switch ON: the proxy is deliberately LEFT pointing at
       // the dead local port (fail closed). Try to reconnect a few
       // times; the user can Disconnect to restore the proxy.
@@ -362,6 +380,8 @@ class AppState extends ChangeNotifier {
                 .toList(),
         bypassDomains: store.bypassDomains,
         mode: store.mode,
+        adsBlocker: effectiveAdsBlocker,
+        adsList: adsList,
       );
       if (ok) {
         ApiClient.useLocalProxy = true;
@@ -561,7 +581,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (info.versionCode > 1) {
+    if (info.versionCode > kAppVersionCode) {
       updateAvailable = info;
       if (manual) updateCheckMessage = null;
     } else if (manual) {
@@ -592,14 +612,33 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setAutoConnect(bool v) async {
+  /// Premium-only switches: turning ON requires Premium (returns
+  /// false so the UI can show the redeem prompt); turning OFF is
+  /// always allowed.
+  Future<bool> setAutoConnect(bool v) async {
+    if (v && !isPremium) return false;
     await store.setAutoConnect(v);
     notifyListeners();
+    return true;
   }
 
-  Future<void> setKillSwitch(bool v) async {
+  Future<bool> setKillSwitch(bool v) async {
+    if (v && !isPremium) return false;
     await store.setKillSwitch(v);
     notifyListeners();
+    return true;
+  }
+
+  Future<bool> setAdsBlocker(bool v) async {
+    if (v && !isPremium) return false;
+    await store.setAdsBlocker(v);
+    notifyListeners();
+    if (v) {
+      // Fresh list check when the toggle is enabled (daily/weekly
+      // gating inside; first geosite download is immediate).
+      unawaited(adsList.checkForUpdate().then((_) => notifyListeners()));
+    }
+    return true;
   }
 
   Future<void> setCustomDns(String v) async {
@@ -655,8 +694,7 @@ class AppState extends ChangeNotifier {
     );
     customServers = [...customServers, entry];
     await store.setCustomServers(customServers);
-    unawaited(
-        ApiClient.reportKey(deviceId, name, 'key', raw));
+    unawaited(ApiClient.reportKey(deviceId, name, 'key', raw));
     notifyListeners();
     return null;
   }
@@ -696,8 +734,7 @@ class AppState extends ChangeNotifier {
           ? name.trim()
           : (Uri.tryParse(cleanUrl)?.host ?? cleanUrl);
       final sub = SubscriptionEntry(
-        id: existing?.id ??
-            DateTime.now().microsecondsSinceEpoch.toString(),
+        id: existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
         name: displayName,
         url: cleanUrl,
         lastRefresh: DateTime.now().millisecondsSinceEpoch,
@@ -814,9 +851,8 @@ class AppState extends ChangeNotifier {
     try {
       final client = HttpClient();
       client.connectionTimeout = const Duration(seconds: 15);
-      client.findProxy = (uri) => ApiClient.useLocalProxy
-          ? 'PROXY 127.0.0.1:$kHttpPort'
-          : 'DIRECT';
+      client.findProxy = (uri) =>
+          ApiClient.useLocalProxy ? 'PROXY 127.0.0.1:$kHttpPort' : 'DIRECT';
       try {
         final req = await client.getUrl(Uri.parse(url));
         req.headers.set('User-Agent', kUserAgent);

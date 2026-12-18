@@ -33,6 +33,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'ads_list.dart';
 import 'backend.dart';
 import 'system.dart';
 import 'tun.dart';
@@ -129,6 +130,8 @@ class VpnCore {
     required List<String> dnsServers,
     required List<String> bypassDomains,
     required String mode,
+    bool adsBlocker = false,
+    AdsListManager? adsList,
   }) async {
     state = CoreState.starting;
     error = '';
@@ -143,8 +146,28 @@ class VpnCore {
     final configPath = '${support.path}${sep}v2ray-config.json';
     _logPath = '${support.path}${sep}v2ray.log';
     _diagLogPath = '${support.path}${sep}app.log';
-    final config = V2RayConfig.build(server, dnsServers,
-        bypassDomains: bypassDomains);
+    final config = V2RayConfig.build(
+      server,
+      dnsServers,
+      bypassDomains: bypassDomains,
+      adsBlocker: adsBlocker,
+      adsAllowDomains: adsBlocker
+          ? (adsList?.supplement.allowDomains ?? const [])
+          : const [],
+      adsBlockDomains: adsBlocker
+          ? (adsList?.supplement.blockDomains ?? const [])
+          : const [],
+    );
+    // Updated Ads Blocker geosite.dat lives in the app support
+    // folder; point the core's geo lookup there when present
+    // (geoip.dat is copied alongside — see AdsListManager).
+    // Otherwise the bundled geosite.dat beside the binary is used
+    // (CI stages the backend list there: the official core zip's
+    // geosite.dat carries only a small category-ads-all subset).
+    String? adsAssetDir;
+    if (adsBlocker && adsList != null) {
+      adsAssetDir = await adsList.assetDir(dir);
+    }
     await File(configPath).writeAsString(config);
     // A previous v2ray binary can outlive the app (closed/killed while
     // connected) and keep holding 10808/10809/18080. Kill only the
@@ -160,6 +183,8 @@ class VpnCore {
         ['run', '-config', configPath, '-format', 'json'],
         workingDirectory: dir.path,
         runInShell: false,
+        environment:
+            adsAssetDir == null ? null : {'V2RAY_LOCATION_ASSET': adsAssetDir},
       );
     } catch (e) {
       state = CoreState.failed;
@@ -278,8 +303,7 @@ class VpnCore {
     if (p != null) {
       try {
         p.kill(ProcessSignal.sigterm);
-        await p.exitCode.timeout(const Duration(seconds: 3),
-            onTimeout: () {
+        await p.exitCode.timeout(const Duration(seconds: 3), onTimeout: () {
           p.kill(ProcessSignal.sigkill);
           return p.exitCode;
         });
@@ -314,12 +338,14 @@ class VpnCore {
       final pids = <int>{
         for (final m in RegExp(r'\d+').allMatches(r.stdout))
           int.tryParse(m.group(0)!) ?? -1,
-      }..remove(-1)..remove(myPid);
+      }
+        ..remove(-1)
+        ..remove(myPid);
       if (pids.isEmpty) return true;
       for (final p in pids) {
         try {
-          await Process.run('taskkill', ['/F', '/PID', '$p']).timeout(
-              const Duration(seconds: 5));
+          await Process.run('taskkill', ['/F', '/PID', '$p'])
+              .timeout(const Duration(seconds: 5));
         } catch (_) {}
       }
       // Confirm the ports are actually free now (up to ~2s).
@@ -357,8 +383,8 @@ class VpnCore {
             stderrEncoding: utf8,
           ).timeout(const Duration(seconds: 5));
           if (res.exitCode != 0) continue;
-          for (final m in RegExp(r'\d+')
-              .allMatches(res.stdout as String? ?? '')) {
+          for (final m
+              in RegExp(r'\d+').allMatches(res.stdout as String? ?? '')) {
             pids.add(int.tryParse(m.group(0)!) ?? -1);
           }
         } catch (_) {}
