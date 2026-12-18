@@ -1,9 +1,13 @@
 {
-  "apkUrl": "https://github.com/thantzinmyo/aio-hub-psm-vpn-windows/releases",
+  "apkUrl": "https://github.com/thantzinmyo/aio-hub-psm-vpn-windows/releases/download/v1.1.0/aio-hub-psm-vpn-windows-1.1.0-setup.exe",
   "forceUpdate": false,
   "notes": [
-    "Bug တချို့ ပြင်ပေးထားပါတယ်"
+    "Ads Blocker (Premium) — App နဲ့ Website ကြော်ငြာတွေ ပိတ်ပေးပါတယ်",
+    "Settings ဒီဇိုင်းအသစ် — Icon တွေနဲ့ သပ်သပ်ရပ်ရပ်",
+    "Premium Features — Auto Connect / Kill Switch / Ads Blocker",
+    "Privacy & Protocols / About & Contact ရှင်းရှင်းလင်းလင်း ပြန်စီထားပါတယ်"
   ],
-  "versionCode": 2,
-  "versionName": "1.0.1"
+  "sha256": "01511035a6cfbe74bc6e3dd20fa135db5413f19bed39565210c56b985629c7a1",
+  "versionCode": 3,
+  "versionName": "1.1.0"
 }
